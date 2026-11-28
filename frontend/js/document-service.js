@@ -583,6 +583,8 @@ async function attemptDriveUpload(id) {
   // Optimistic List Update: Add file object in "Uploading" status via unshift() immediately to local documents state array
   if (!_driveFilesBySuite[suiteId]) _driveFilesBySuite[suiteId] = [];
   var nowISO = new Date().toISOString();
+  var uploaderName = (userProfile && (userProfile.name || userProfile.displayName || userProfile.username)) || 'You';
+  doc.uploaderName = uploaderName;
   var placeholderObj = {
     id: doc.id,
     fileName: doc.name || (doc.file ? doc.file.name : 'Uploading...'),
@@ -591,7 +593,7 @@ async function attemptDriveUpload(id) {
     uploadedAt: nowISO,
     createdAt: nowISO,
     timestamp: Date.now(),
-    uploadedByName: (userProfile ? userProfile.name : 'You') || 'You',
+    uploadedByName: uploaderName,
     status: 'uploading',
     progress: doc.progress || 0,
     suiteId: suiteId,
@@ -652,7 +654,8 @@ async function attemptDriveUpload(id) {
       doc.status   = 'uploaded';
       doc.progress = 100;
       _updatePendingCard(id, 'uploaded', 100);
-      showToast('main-toast', '✅ "' + doc.name + '" uploaded to Google Drive!', 'dark');
+      var uploadedBy = (result.file && (result.file.uploadedByName || result.file.uploaderName)) || doc.uploaderName || 'You';
+      showToast('main-toast', '✅ "' + doc.name + '" uploaded by ' + uploadedBy + '.', 'dark');
 
       // State Reconciliation: Replace "Uploading" placeholder object with real object returned from server
       var serverFile = result.file;
@@ -961,9 +964,23 @@ function _activeRegistry() { var id = _currentSuiteId(); return id ? (_driveRegi
  *
  * @param {string} suiteId – the suite to subscribe to.
  */
-function _subscribeFirestoreFiles(suiteId) {
+async function _subscribeFirestoreFiles(suiteId) {
   _unsubscribeFirestoreFiles(); // always clean up any previous listener
   if (!suiteId || typeof window.fsDb === 'undefined') return;
+
+  var currentUser = window.AppState && window.AppState.currentUser;
+  if (!currentUser || !currentUser.uid || typeof window.ensureFirebaseAuth !== 'function') {
+    console.warn('[DocumentService] Skipping Firestore file listener: no authenticated app user is available.');
+    return;
+  }
+  if (currentUser && currentUser.uid) {
+    var authenticated = await window.ensureFirebaseAuth(currentUser.uid).catch(function() { return false; });
+    if (!authenticated || !window.fsAuth || !window.fsAuth.currentUser || window.fsAuth.currentUser.uid !== currentUser.uid) {
+      console.warn('[DocumentService] Skipping Firestore file listener: Firebase client is not authenticated for the active user.');
+      return;
+    }
+  }
+  if (_currentSuiteId() !== suiteId) return;
 
   var isInitial = true; // skip first snapshot — REST API already populated the list
   try {
@@ -1124,7 +1141,7 @@ async function loadSuiteDriveFiles(suiteId) {
 
   // Subscribe Firestore realtime listener AFTER REST fetch + render.
   // Skips initial snapshot to avoid re-rendering files we just fetched.
-  _subscribeFirestoreFiles(suiteId);
+  await _subscribeFirestoreFiles(suiteId);
 
   // Fluent file grid hook — update categorized view if file-grid.js is loaded
   if (typeof renderFileGrid === 'function') {

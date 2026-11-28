@@ -259,7 +259,16 @@ function _buildModalFileList(files, cat) {
 function _buildFileRow(f, cat) {
   const displayName = getLocalFileName(f.id, f.fileName);
   const uploadedAt  = f.uploadedAt ? new Date(f.uploadedAt).toLocaleDateString() : '';
-  const uploaderName = f.uploadedByName || f.uploaderName || f.ownerName || 'Unknown uploader';
+  const uploaderUid = f.uploaderUid || f.ownerUid;
+  const currentUser = AppState.currentUser;
+  const suiteMembers = AppState.currentSuite && Array.isArray(AppState.currentSuite.members) ? AppState.currentSuite.members : [];
+  const suiteUploader = suiteMembers.find(member => member.uid === uploaderUid || member.id === uploaderUid);
+  const storedUploaderName = f.uploadedByName || f.uploaderName || f.ownerName;
+  const uploaderName = (storedUploaderName && !['Unknown', 'Unknown uploader', 'Someone'].includes(storedUploaderName))
+    ? storedUploaderName
+    : (uploaderUid && currentUser && currentUser.uid === uploaderUid
+        ? (currentUser.name || currentUser.displayName || currentUser.username || 'You')
+        : ((suiteUploader && (suiteUploader.name || suiteUploader.displayName || suiteUploader.username)) || storedUploaderName || 'Unknown uploader'));
   const fileSize    = f.fileSize ? _formatBytes(f.fileSize) : '';
   const isHostOrAdmin = _isHostOrAdmin();
 
@@ -269,7 +278,7 @@ function _buildFileRow(f, cat) {
       ${_renderFileIconFull(cat)}
       <div class="fl-file-row-info">
         <div class="fl-file-row-name" title="${_esc(f.fileName)}">${_esc(displayName)}</div>
-        <div class="fl-file-row-meta">Uploaded by <span style="font-weight:600;color:var(--fl-text-hi,#0f172a);">${_esc(uploaderName)}</span> · ${uploadedAt}${fileSize ? ' · ' + fileSize : ''}</div>
+        <div class="fl-file-row-meta"><span>Uploaded by <strong style="font-weight:700;color:var(--fl-text-hi,#0f172a);">${_esc(uploaderName)}</strong></span>${uploadedAt ? ' · ' + uploadedAt : ''}${fileSize ? ' · ' + fileSize : ''}</div>
       </div>
       <div class="fl-file-row-actions">
         ${f.driveEmbedUrl || f.driveWebViewLink ? `

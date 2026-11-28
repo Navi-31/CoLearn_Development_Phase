@@ -191,6 +191,7 @@ async function toggleMic() {
   // If currently muted (OFF), user wants to turn it ON
   if (_voiceMuted) {
     // Acquire microphone stream if not yet acquired
+    let attachToExistingRoom = false;
     if (!_localStream) {
       console.info('[Voice] Requesting microphone access on user click...');
       _localStream = await MediaManager.getMicrophone();
@@ -202,6 +203,7 @@ async function toggleMic() {
         _showVoiceStatus('denied');
         return;
       }
+      attachToExistingRoom = true;
     }
 
     _voiceMuted  = false;
@@ -220,7 +222,15 @@ async function toggleMic() {
       if (!AppState.activeCallState) AppState.activeCallState = 'voice';
     }
 
-    await _ensureVoiceRoom();
+    if (_room) {
+      // A voice session may have joined while muted with no sender tracks.
+      // Add the microphone track now so existing peers receive it.
+      if (attachToExistingRoom && _room.pcm && typeof _room.pcm.addLocalStream === 'function') {
+        await _room.pcm.addLocalStream(_localStream);
+      }
+    } else {
+      await _ensureVoiceRoom();
+    }
 
     _showVoiceStatus('active');
     console.info('[Voice] ✅ Microphone turned ON.');
@@ -390,6 +400,7 @@ function _setSpeakingIndicator(peerId, isSpeaking) {
 /* ── Voice status in toolbar button ──────────────────────────── */
 function _showVoiceStatus(state) {
   const tbMic = document.getElementById('tb-btn-mic');
+  const callMic = document.getElementById('vc-btn-mic');
   const btn = document.getElementById('btn-mic');
 
   if (tbMic) {
@@ -409,6 +420,15 @@ function _showVoiceStatus(state) {
       tbMic.style.color = '#dc3545';
       tbMic.title = 'Turn Microphone ON (Unmute)';
     }
+  }
+
+  if (callMic) {
+    const isOn = state === 'active';
+    callMic.classList.toggle('muted', !isOn);
+    callMic.title = isOn ? 'Mute microphone' : 'Unmute microphone';
+    callMic.innerHTML = isOn
+      ? '<span class="material-symbols-outlined text-sm">mic</span><span>Mic On</span>'
+      : '<span class="material-symbols-outlined text-sm">mic_off</span><span>Mic Off</span>';
   }
 
   if (btn) {

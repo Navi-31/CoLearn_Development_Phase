@@ -235,15 +235,33 @@ const MediaManager = (function () {
    * Returns the MediaStream or null if cancelled/denied.
    */
   async function getDisplayMedia() {
+    if (!window.isSecureContext) {
+      const secureMsg = 'Screen sharing requires HTTPS or localhost. Open CoLearn using https://… or http://localhost:3000.';
+      console.warn('[MediaManager] Screen sharing unavailable in an insecure context.', {
+        protocol: location.protocol,
+        hostname: location.hostname,
+      });
+      if (typeof showToast === 'function') {
+        showToast('main-toast', '🔒 Screen sharing requires HTTPS or localhost.', 'dark');
+      }
+      return null;
+    }
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      const unsupportedMsg = 'This browser does not provide screen sharing. Open CoLearn in a current desktop browser over HTTPS.';
+      console.warn('[MediaManager] navigator.mediaDevices.getDisplayMedia is unavailable.');
+      if (typeof showToast === 'function') showToast('main-toast', '📺 ' + unsupportedMsg, 'dark');
+      return null;
+    }
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: {
-          displaySurface: 'monitor',
           frameRate:      { ideal: 30, max: 60 },
           width:          { ideal: 1920 },
           height:         { ideal: 1080 },
         },
-        audio: false,
+        // Browsers provide display audio when the selected surface supports it
+        // (for example, a Chrome tab with "Share tab audio" enabled).
+        audio: true,
       });
       console.info('[MediaManager] Display stream acquired.');
       return stream;
@@ -469,6 +487,11 @@ const SignalManager = (function () {
 
     let ws = null;
     let isConnected = false;
+    let isJoined = false;
+    let joinPromise = null;
+    let resolveJoin = null;
+    let rejectJoin = null;
+    let joinTimeout = null;
     const sendQueue = [];
 
     function _getWsUrl() {
@@ -511,7 +534,9 @@ const SignalManager = (function () {
         // Send join message
         _sendRaw({
           type: 'join',
-          roomId: suiteId,
+          // Each media type needs its own signaling room. A user may have a
+          // video call and a screen share active at the same time.
+          roomId: basePath,
           uid: myUid,
         });
 
@@ -527,7 +552,17 @@ const SignalManager = (function () {
           const msg = JSON.parse(event.data);
           const { type, uid, fromUid, sdp, candidate } = msg;
 
-          if (type === 'peer-joined') {
+          if (type === 'joined') {
+            isJoined = true;
+            if (joinTimeout) clearTimeout(joinTimeout);
+            joinTimeout = null;
+            const resolve = resolveJoin;
+            resolveJoin = null;
+            rejectJoin = null;
+            joinPromise = null;
+            if (resolve) resolve(true);
+            console.info(`[SignalManager] Joined signaling room: ${msg.roomId || basePath}`);
+          } else if (type === 'peer-joined') {
             const peerId = uid;
             if (peerId && peerId !== myUid) {
               const peerData = { uid: peerId, online: true };
@@ -571,6 +606,14 @@ const SignalManager = (function () {
       ws.onclose = () => {
         console.info('[SignalManager] WebSocket closed');
         isConnected = false;
+        isJoined = false;
+        if (joinTimeout) clearTimeout(joinTimeout);
+        joinTimeout = null;
+        const reject = rejectJoin;
+        resolveJoin = null;
+        rejectJoin = null;
+        joinPromise = null;
+        if (reject) reject(new Error('WebSocket closed before joining the signaling room.'));
       };
 
       ws.onerror = (err) => {
@@ -618,15 +661,35 @@ const SignalManager = (function () {
 
     /** Announce presence (establishes WS connection and joins room) */
     async function announcePresence(data) {
-      _connectWs();
-      return true;
+      if (isJoined && ws && ws.readyState === WebSocket.OPEN) return true;
+      if (joinPromise) return joinPromise;
+      joinPromise = new Promise((resolve, reject) => {
+        resolveJoin = resolve;
+        rejectJoin = reject;
+        joinTimeout = setTimeout(() => {
+          joinTimeout = null;
+          const fail = rejectJoin;
+          resolveJoin = null;
+          rejectJoin = null;
+          joinPromise = null;
+          if (fail) fail(new Error(`Timed out joining signaling room ${basePath}`));
+        }, 12000);
+      });
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        _sendRaw({ type: 'join', roomId: basePath, uid: myUid });
+      } else {
+        _connectWs();
+      }
+      return joinPromise;
     }
 
     /** Remove own presence */
     async function removePresence() {
+      isJoined = false;
       if (ws) {
-        try { ws.close(); } catch (_) {}
+        const currentWs = ws;
         ws = null;
+        try { currentWs.close(); } catch (_) {}
       }
       isConnected = false;
     }
@@ -673,6 +736,14 @@ const SignalManager = (function () {
         try { ws.close(); } catch (_) {}
         ws = null;
       }
+      if (joinTimeout) clearTimeout(joinTimeout);
+      joinTimeout = null;
+      isJoined = false;
+      const reject = rejectJoin;
+      resolveJoin = null;
+      rejectJoin = null;
+      joinPromise = null;
+      if (reject) reject(new Error('Signaling connection was cleaned up before joining.'));
       isConnected = false;
     }
 
@@ -1188,9 +1259,14 @@ const RoomManager = (function () {
     const { roomPath, myUid, myName, localStream, onTrack, onPeerLeft, receiveOnly } = opts;
     const _ro = receiveOnly || false;
 
-    // Ensure Firebase Auth is ready before accessing room
+    // WebRTC signaling now travels over the app's WebSocket server and does
+    // not read or write Firebase room paths. Do not gate media negotiation on
+    // Firebase auth/network latency; the optional RTDB presence metadata can
+    // authenticate independently.
     if (typeof window.ensureFirebaseAuth === 'function') {
-      await window.ensureFirebaseAuth(myUid).catch(() => {});
+      window.ensureFirebaseAuth(myUid).catch((error) => {
+        console.warn('[RoomManager] Firebase auth refresh failed; continuing with WebSocket signaling:', error.message);
+      });
     }
 
     const suiteId = (roomPath.split('/')[1] || '').trim();

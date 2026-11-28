@@ -8,9 +8,10 @@
  *   Stream track 'ended' event (native browser UI stop) automatically triggers stopScreenShare().
  *
  * VIEWER:
- *   RTDB listener watches suites/{suiteId}/screenShare/active.
- *   When active presenter detected -> joins screenSignaling as receiveOnly -> receives stream.
- *   When presenter stops -> overlay hidden, room left cleanly.
+ *   Joins the suite-scoped screenSignaling room as receiveOnly on workspace
+ *   entry. The RTDB listener supplies presenter labels and stale-session
+ *   cleanup; the actual screen stream is negotiated directly over WebRTC.
+ *   This supports both existing members and members joining during a share.
  */
 
 'use strict';
@@ -21,11 +22,14 @@ var _ssUserId       = null;
 var _ssUserName     = null;
 var _ssStream       = null;   // presenter's MediaStream
 var _ssRoom         = null;   // RoomManager room handle (presenter OR viewer)
+var _ssJoinPromise  = null;   // Prevent overlapping passive viewer joins
 var _ssRtdbRef      = null;   // RTDB ref for onDisconnect cleanup
 var _ssRtdbListener = null;   // RTDB value listener ref
 var _ssInitialised  = false;
 var _ssIsPresenting = false;
+var _ssStartPending = false;
 var _ssFsTimer      = null;
+var _ssSessionGeneration = 0;
 
 /* ── Public: initScreenShare ─────────────────────────────────── */
 function initScreenShare(suiteId, userId, userName) {
@@ -34,6 +38,10 @@ function initScreenShare(suiteId, userId, userName) {
   _ssUserName    = userName;
   _ssInitialised = true;
   _listenForActiveSS();
+  // Keep a receive-only connection open while this member is in the suite.
+  // WebRTC delivery then does not depend on the separate RTDB active-share
+  // update arriving before the presenter starts negotiating.
+  _ssJoinAsViewer();
   _initScreenShareFullscreenHandlers();
   console.info('[ScreenShare] Initialised — suite=' + suiteId + ' user=' + (userId ? userId.slice(0,6) : 'anon'));
 }
@@ -49,26 +57,15 @@ async function startScreenShare() {
     }
   }
 
+  if (_ssIsPresenting) return;
+
+  // If this client joined as a passive viewer during suite initialization,
+  // wait for that socket to be ready before replacing it with the sender.
+  if (_ssJoinPromise) await _ssJoinPromise.catch(function() {});
+
   // Prevent duplicate streams: if already presenting, clean up prior stream first
   if (_ssIsPresenting || _ssStream) {
     await stopScreenShare();
-  }
-
-  // ── Check if another presenter is active ────────────────────
-  if (window.fsDb && _ssSuiteId) {
-    try {
-      var doc = await window.fsDb.collection('screenSharing').doc(_ssSuiteId).get();
-      if (doc.exists && doc.data().isSharing && doc.data().presenterUid !== _ssUserId) {
-        var pName = doc.data().presenterName || 'Someone';
-        console.info('[ScreenShare] Suite busy — presenter:', pName);
-        var busyEl = document.getElementById('ss-busy-presenter');
-        if (busyEl) busyEl.textContent = pName;
-        if (typeof openModal === 'function') openModal('modal-screen-share-busy');
-        return;
-      }
-    } catch (e) {
-      console.warn('[ScreenShare] Busy check warning:', e.message);
-    }
   }
 
   // ── Acquire screen stream ──────────────────────────────────
@@ -80,62 +77,18 @@ async function startScreenShare() {
     return;
   }
   console.info('[ScreenShare] ✅ Screen stream acquired.');
+  if (!_ssStream.getAudioTracks().length && typeof showToast === 'function') {
+    showToast('main-toast', '🔊 For shared tab audio, choose a browser tab and enable “Share tab audio” in the browser picker.', 'dark');
+  }
 
   _ssIsPresenting = true;
+  _ssStartPending = true;
+  var sessionGeneration = ++_ssSessionGeneration;
   _ssUpdateBtn(true);
 
-  // ── Write to Firestore ─────────────────────────────────────
-  if (window.fsDb && _ssSuiteId) {
-    try {
-      await window.fsDb.collection('screenSharing').doc(_ssSuiteId).set({
-        isSharing:     true,
-        presenterUid:  _ssUserId,
-        presenterName: _ssUserName,
-        startedAt:     firebase.firestore.FieldValue.serverTimestamp(),
-        suiteId:       _ssSuiteId,
-      });
-    } catch (e) {
-      console.warn('[ScreenShare] Firestore write error:', e.message);
-    }
-  }
-
-  // ── Write to RTDB ──────────────────────────────────────────
-  if (window.fsRtdb && _ssSuiteId) {
-    try {
-      _ssRtdbRef = window.fsRtdb.ref('suites/' + _ssSuiteId + '/screenShare/active');
-      await _ssRtdbRef.set({
-        presenterUid:  _ssUserId,
-        presenterName: _ssUserName,
-        startedAt:     Date.now(),
-      });
-      _ssRtdbRef.onDisconnect().remove();
-    } catch (e) {
-      console.warn('[ScreenShare] RTDB write error:', e.message);
-    }
-  }
-
-  // ── Join signaling room as ACTIVE presenter ────────────────
-  console.info('[ScreenShare] Joining screenSignaling as presenter…');
-  _ssRoom = await RoomManager.join({
-    roomPath:    'suites/' + _ssSuiteId + '/screenSignaling',
-    myUid:       _ssUserId,
-    myName:      _ssUserName,
-    localStream: _ssStream,
-    receiveOnly: false,
-    onTrack:     function(peerId, stream) {},
-    onPeerLeft:  function(peerId) {
-      console.info('[ScreenShare] Viewer left:', peerId.slice(0,6));
-    },
-  });
-
-  _ssUpdateIndicator(true, _ssUserName, true);
-
-  // Only show overlay if user is not on whiteboard
-  if (!window.AppState || window.AppState.wsCurrentState !== 'whiteboard') {
-    _ssShowOverlay(true, _ssUserName, true);
-  }
-
-  // Auto-stop when stream track ends (e.g. user clicks browser "Stop sharing" bar)
+  // Install the browser-level stop handler immediately, while signaling is
+  // still connecting, so stopping from Chrome's sharing indicator also
+  // cancels an in-progress start cleanly.
   var vt = _ssStream.getVideoTracks()[0];
   if (vt) {
     vt.onended = function() {
@@ -143,6 +96,55 @@ async function startScreenShare() {
       stopScreenShare();
     };
   }
+
+  // Show the local preview as soon as capture succeeds. Cloud metadata and
+  // signaling can take longer, but must not delay the presenter's popup.
+  _ssShowOverlay(true, _ssUserName, true);
+
+  // ── Join signaling room as ACTIVE presenter ────────────────
+  console.info('[ScreenShare] Joining screenSignaling as presenter…');
+  // initScreenShare keeps a passive receiver connected; replace it with this
+  // sending connection before publishing screen tracks.
+  if (_ssRoom) {
+    var previousRoom = _ssRoom;
+    _ssRoom = null;
+    try { await previousRoom.leave(); } catch (_) {}
+  }
+  var sendingRoom;
+  try {
+    sendingRoom = await RoomManager.join({
+      roomPath:    'suites/' + _ssSuiteId + '/screenSignaling',
+      myUid:       _ssUserId,
+      myName:      _ssUserName,
+      localStream: _ssStream,
+      receiveOnly: false,
+      onTrack:     function(peerId, stream) {},
+      onPeerLeft:  function(peerId) {
+        console.info('[ScreenShare] Viewer left:', peerId.slice(0,6));
+      },
+    });
+  } catch (error) {
+    console.error('[ScreenShare] Could not join share signaling room:', error.message);
+    _ssStartPending = false;
+    if (sessionGeneration === _ssSessionGeneration) await stopScreenShare();
+    else if (_ssInitialised) _ssJoinAsViewer();
+    return;
+  }
+  if (sessionGeneration !== _ssSessionGeneration || !_ssIsPresenting) {
+    try { await sendingRoom.leave(); } catch (_) {}
+    _ssStartPending = false;
+    if (_ssInitialised) _ssJoinAsViewer();
+    return;
+  }
+  _ssRoom = sendingRoom;
+  _ssStartPending = false;
+
+  // Presence is only used for the label and stale-session cleanup. Start it
+  // after WebRTC has begun negotiating so slow or denied Firebase writes do
+  // not block media delivery to the room.
+  _ssPublishActive(sessionGeneration);
+
+  _ssUpdateIndicator(true, _ssUserName, true);
 
   console.info('[ScreenShare] ✅ Screen sharing started.');
 }
@@ -158,31 +160,49 @@ async function stopScreenShare() {
 
   console.info('[ScreenShare] Stopping screen share…');
   _ssIsPresenting = false;
+  ++_ssSessionGeneration;
   _ssUpdateBtn(false);
   _ssUpdateIndicator(false);
+
+  // Close the local preview immediately. Firebase cleanup and peer teardown
+  // can be slow on a poor connection and should not leave a stale window up.
+  var streamToStop = _ssStream;
+  _ssStream = null;
+  var roomToLeave = _ssRoom;
+  _ssRoom = null;
+  _ssShowOverlay(false);
+
+  if (streamToStop) {
+    streamToStop.getTracks().forEach(function(track) { track.onended = null; });
+    MediaManager.stopStream(streamToStop);
+  }
 
   // Exit fullscreen if active
   if (document.fullscreenElement) {
     try { document.exitFullscreen().catch(function() {}); } catch (_) {}
   }
 
-  if (_ssStream) {
-    MediaManager.stopStream(_ssStream);
-    _ssStream = null;
+  // Leaving the signaling room broadcasts peer-left immediately so viewers
+  // clear their screen. Database cleanup can happen alongside that teardown.
+  var removeRef = _ssRtdbRef;
+  _ssRtdbRef = null;
+  var removePresence = (async function() {
+    if (removeRef) { try { await removeRef.remove(); } catch (_) {} }
+    if (window.fsDb && _ssSuiteId) {
+      try { await window.fsDb.collection('screenSharing').doc(_ssSuiteId).delete(); } catch (_) {}
+    }
+  })();
+  if (roomToLeave) {
+    try { await roomToLeave.leave(); } catch (_) {}
   }
+  await removePresence;
 
-  if (_ssRtdbRef) {
-    try { await _ssRtdbRef.remove(); } catch (_) {}
-    _ssRtdbRef = null;
-  }
+  // Keep the host able to view a later participant's share while remaining
+  // in the suite, using a fresh passive signaling connection.
+  if (_ssInitialised && !_ssStartPending) _ssJoinAsViewer();
 
-  if (window.fsDb && _ssSuiteId) {
-    try { await window.fsDb.collection('screenSharing').doc(_ssSuiteId).delete(); } catch (_) {}
-  }
-
-  if (_ssRoom) {
-    try { await _ssRoom.leave(); } catch (_) {}
-    _ssRoom = null;
+  if (typeof _vcInCall !== 'undefined' && _vcInCall && typeof showToast === 'function') {
+    showToast('main-toast', 'Screen sharing stopped. Your video call is still active; choose Leave Call to close it.', 'dark');
   }
 
   var video = document.getElementById('screen-share-video');
@@ -193,13 +213,53 @@ async function stopScreenShare() {
     } catch (_) {}
   }
 
-  _ssShowOverlay(false);
   console.info('[ScreenShare] ✅ Screen sharing stopped.');
+}
+
+async function _ssPublishActive(sessionGeneration) {
+  if (window.fsRtdb && _ssSuiteId) {
+    var ref = window.fsRtdb.ref('suites/' + _ssSuiteId + '/screenShare/active');
+    _ssRtdbRef = ref;
+    try {
+      await ref.onDisconnect().remove();
+      if (sessionGeneration !== _ssSessionGeneration || !_ssIsPresenting) return;
+      await ref.set({
+        presenterUid: _ssUserId,
+        presenterName: _ssUserName,
+        startedAt: Date.now(),
+      });
+      if (sessionGeneration !== _ssSessionGeneration || !_ssIsPresenting) {
+        await ref.remove();
+        return;
+      }
+      console.info('[ScreenShare] RTDB active-share state published.');
+    } catch (error) {
+      console.warn('[ScreenShare] RTDB active-share state error:', error.message);
+    }
+  }
+
+  if (window.fsDb && _ssSuiteId) {
+    try {
+      await window.fsDb.collection('screenSharing').doc(_ssSuiteId).set({
+        isSharing: true,
+        presenterUid: _ssUserId,
+        presenterName: _ssUserName,
+        startedAt: firebase.firestore.FieldValue.serverTimestamp(),
+        suiteId: _ssSuiteId,
+      });
+      if (sessionGeneration !== _ssSessionGeneration || !_ssIsPresenting) {
+        await window.fsDb.collection('screenSharing').doc(_ssSuiteId).delete();
+      }
+    } catch (error) {
+      console.warn('[ScreenShare] Firestore active-share state error:', error.message);
+    }
+  }
 }
 
 /* ── Public: cleanupScreenShare ──────────────────────────────── */
 async function cleanupScreenShare() {
   console.info('[ScreenShare] Cleanup (suite leave).');
+  _ssInitialised = false;
 
   if (_ssRtdbListener && window.fsRtdb && _ssSuiteId) {
     try {
@@ -236,50 +296,91 @@ function _listenForActiveSS() {
       _ssUpdateIndicator(true, data.presenterName, false);
       _ssShowOverlay(true, data.presenterName, false);
 
-      if (!_ssRoom) {
-        RoomManager.join({
-          roomPath:    'suites/' + _ssSuiteId + '/screenSignaling',
-          myUid:       _ssUserId,
-          myName:      _ssUserName,
-          localStream: null,
-          receiveOnly: true,
-          onTrack:     _ssOnTrack,
-          onPeerLeft:  function(peerId) {
-            console.info('[ScreenShare] Presenter left:', peerId.slice(0,6));
-            _ssUpdateIndicator(false);
-            _ssShowOverlay(false);
-          },
-        }).then(function(r) {
-          _ssRoom = r;
-          console.info('[ScreenShare] ✅ Viewer joined screenSignaling.');
-        }).catch(function(e) {
-          console.error('[ScreenShare] Viewer join error:', e.message);
-        });
-      }
+      _ssJoinAsViewer();
     } else if (!data && !_ssIsPresenting) {
       console.info('[ScreenShare] Active share ended — hiding overlay.');
       _ssUpdateIndicator(false);
       _ssShowOverlay(false);
-      if (_ssRoom) {
-        _ssRoom.leave().catch(function() {});
-        _ssRoom = null;
-      }
+      // Stay connected as a passive receiver so a later share can be
+      // negotiated immediately without waiting for another presence event.
     }
   });
+}
+
+function _ssJoinAsViewer() {
+  if (!_ssInitialised || _ssIsPresenting || _ssRoom || _ssJoinPromise) return _ssJoinPromise;
+  _ssJoinPromise = RoomManager.join({
+    roomPath:    'suites/' + _ssSuiteId + '/screenSignaling',
+    myUid:       _ssUserId,
+    myName:      _ssUserName,
+    localStream: null,
+    receiveOnly: true,
+    onTrack:     _ssOnTrack,
+    onPeerLeft:  function(peerId) {
+      console.info('[ScreenShare] Presenter left:', peerId.slice(0,6));
+      _ssUpdateIndicator(false);
+      _ssShowOverlay(false);
+    },
+  }).then(function(room) {
+    _ssRoom = room;
+    console.info('[ScreenShare] ✅ Viewer joined screenSignaling.');
+    return room;
+  }).catch(function(error) {
+    console.error('[ScreenShare] Viewer join error:', error.message);
+    throw error;
+  }).finally(function() {
+    _ssJoinPromise = null;
+  });
+  return _ssJoinPromise;
 }
 
 /* ── Track received (viewer side) ────────────────────────────── */
 function _ssOnTrack(peerId, stream) {
   console.log('[ScreenRTC] remote screen track peer=' + peerId);
   console.info('[ScreenShare] ✅ Screen stream received from', peerId.slice(0,6));
+  // The track is authoritative; show it even if RTDB presence was delayed or
+  // unavailable for this viewer.
+  if (!_ssIsPresenting) _ssShowOverlay(true, null, false);
   var video = document.getElementById('screen-share-video');
   if (video) {
+    video.muted = true;
     if (video.srcObject !== stream) {
       video.srcObject = stream;
     }
-    video.play().catch(function(e) {
-      console.warn('[ScreenShare] Autoplay error:', e.name);
-    });
+    var playRemote = function() {
+      video.play().catch(function(e) {
+        console.warn('[ScreenShare] Autoplay error:', e.name);
+      });
+    };
+    if (stream.getVideoTracks().some(function(track) { return track.readyState === 'live' && track.muted; })) {
+      stream.getVideoTracks().forEach(function(track) {
+        track.addEventListener('unmute', playRemote, { once: true });
+      });
+    }
+    playRemote();
+  }
+
+  // Keep shared tab/system audio separate from the muted preview video so
+  // presenters never hear their own screen audio echoed back.
+  var audio = document.getElementById('screen-share-audio');
+  if (audio) {
+    var hasAudio = stream.getAudioTracks && stream.getAudioTracks().length > 0;
+    audio.srcObject = hasAudio ? stream : null;
+    if (hasAudio) {
+      audio.play().catch(function(e) {
+        console.warn('[ScreenShare] Shared audio autoplay blocked; waiting for user interaction:', e.name);
+        if (typeof showToast === 'function') {
+          showToast('main-toast', '🔊 Click anywhere to hear the shared tab audio.', 'dark');
+        }
+        var unlockAudio = function() {
+          audio.play().catch(function() {});
+          document.removeEventListener('click', unlockAudio);
+          document.removeEventListener('keydown', unlockAudio);
+        };
+        document.addEventListener('click', unlockAudio, { once: true });
+        document.addEventListener('keydown', unlockAudio, { once: true });
+      });
+    }
   }
 }
 
@@ -316,12 +417,22 @@ function _ssUpdateIndicator(show, presenterName, isOwner) {
 function _ssShowOverlay(show, presenterName, isOwner) {
   var overlay = document.getElementById('screen-share-overlay');
   if (!overlay) return;
+  var wasHidden = overlay.classList.contains('hidden');
+  if (show && wasHidden && typeof window.setMediaOverlayMode === 'function') {
+    window.setMediaOverlayMode(overlay.id, 'floating');
+  }
   overlay.classList.toggle('hidden', !show);
 
   if (show) {
     _ssUpdateIndicator(true, presenterName, isOwner);
     var stopBtn = document.getElementById('btn-stop-screen-share');
     if (stopBtn) stopBtn.style.display = isOwner ? 'inline-flex' : 'none';
+    var video = document.getElementById('screen-share-video');
+    if (video && isOwner && _ssStream && video.srcObject !== _ssStream) {
+      video.muted = true;
+      video.srcObject = _ssStream;
+      video.play().catch(function() {});
+    }
   } else {
     var video = document.getElementById('screen-share-video');
     if (video) {
@@ -330,6 +441,10 @@ function _ssShowOverlay(show, presenterName, isOwner) {
         video.srcObject = null;
       } catch (_) {}
     }
+    var audio = document.getElementById('screen-share-audio');
+    if (audio) {
+      try { audio.pause(); audio.srcObject = null; } catch (_) {}
+    }
   }
 }
 
@@ -337,22 +452,78 @@ function _ssShowOverlay(show, presenterName, isOwner) {
 function toggleScreenShareFullscreen() {
   var overlay = document.getElementById('screen-share-overlay');
   if (!overlay) return;
+  var isExpanded = overlay.classList.contains('media-expanded');
+  setMediaOverlayMode(overlay.id, isExpanded ? 'floating' : 'expanded');
+}
 
-  if (!document.fullscreenElement) {
-    if (overlay.requestFullscreen) {
-      overlay.requestFullscreen().catch(function(e) {
-        console.warn('[ScreenShare] Fullscreen error:', e.message);
-      });
-    } else if (overlay.webkitRequestFullscreen) {
-      overlay.webkitRequestFullscreen();
-    }
-  } else {
-    if (document.exitFullscreen) {
-      document.exitFullscreen().catch(function() {});
-    } else if (document.webkitExitFullscreen) {
-      document.webkitExitFullscreen();
-    }
+function setMediaOverlayMode(overlayId, mode) {
+  var overlay = document.getElementById(overlayId);
+  if (!overlay) return;
+  overlay.classList.toggle('media-floating', mode === 'floating');
+  overlay.classList.toggle('media-expanded', mode === 'expanded');
+  overlay.classList.toggle('media-minimized', mode === 'minimized');
+  overlay.classList.toggle('media-self-expanded', mode === 'expanded' && overlayId === 'screen-share-overlay' && _ssIsPresenting);
+  var screenButton = document.getElementById('btn-fullscreen-screen-share');
+  if (overlayId === 'screen-share-overlay' && screenButton) {
+    screenButton.innerHTML = mode === 'expanded'
+      ? '<span class="material-symbols-outlined text-sm">fullscreen_exit</span><span>Restore</span>'
+      : '<span class="material-symbols-outlined text-sm">fullscreen</span><span>Expand</span>';
+    screenButton.title = mode === 'expanded' ? 'Restore floating preview' : 'Expand screen share';
   }
+  var videoButton = overlayId === 'video-call-overlay'
+    ? overlay.querySelector('[data-media-expand]') : null;
+  if (videoButton) {
+    videoButton.innerHTML = mode === 'expanded'
+      ? '<span class="material-symbols-outlined text-sm">fullscreen_exit</span><span>Restore</span>'
+      : '<span class="material-symbols-outlined text-sm">fullscreen</span><span>Expand</span>';
+  }
+  var minimizeButton = overlay.querySelector('[data-media-minimize]');
+  if (minimizeButton) {
+    var isMinimized = mode === 'minimized';
+    minimizeButton.innerHTML = isMinimized
+      ? '<span class="material-symbols-outlined text-sm">picture_in_picture</span><span>Restore</span>'
+      : '<span class="material-symbols-outlined text-sm">close_fullscreen</span><span>Minimize</span>';
+    minimizeButton.title = isMinimized ? 'Restore preview size' : 'Minimize to compact preview';
+  }
+}
+
+function minimizeMediaOverlay(overlayId) {
+  var overlay = document.getElementById(overlayId);
+  if (!overlay) return;
+  setMediaOverlayMode(overlayId, overlay.classList.contains('media-minimized') ? 'floating' : 'minimized');
+}
+
+function _initDraggableMediaWindows() {
+  document.querySelectorAll('[data-media-window]').forEach(function(overlay) {
+    var handle = overlay.querySelector('[data-drag-handle]');
+    if (!handle || handle.dataset.dragReady) return;
+    handle.dataset.dragReady = 'true';
+    handle.addEventListener('pointerdown', function(event) {
+      if (event.target.closest('button') ||
+          (!overlay.classList.contains('media-floating') && !overlay.classList.contains('media-minimized'))) return;
+      var rect = overlay.getBoundingClientRect();
+      var offsetX = event.clientX - rect.left;
+      var offsetY = event.clientY - rect.top;
+      overlay.style.setProperty('--media-left', rect.left + 'px');
+      overlay.style.setProperty('--media-top', rect.top + 'px');
+      overlay.style.setProperty('--media-right', 'auto');
+      try { handle.setPointerCapture(event.pointerId); } catch (_) {}
+      function move(moveEvent) {
+        var maxLeft = Math.max(0, window.innerWidth - overlay.offsetWidth);
+        var maxTop = Math.max(0, window.innerHeight - overlay.offsetHeight);
+        overlay.style.setProperty('--media-left', Math.max(0, Math.min(maxLeft, moveEvent.clientX - offsetX)) + 'px');
+        overlay.style.setProperty('--media-top', Math.max(0, Math.min(maxTop, moveEvent.clientY - offsetY)) + 'px');
+      }
+      function end() {
+        handle.removeEventListener('pointermove', move);
+        handle.removeEventListener('pointerup', end);
+        handle.removeEventListener('pointercancel', end);
+      }
+      handle.addEventListener('pointermove', move);
+      handle.addEventListener('pointerup', end);
+      handle.addEventListener('pointercancel', end);
+    });
+  });
 }
 
 function _ssShowFsControls() {
@@ -448,11 +619,21 @@ window.startScreenShare              = startScreenShare;
 window.stopScreenShare               = stopScreenShare;
 window.cleanupScreenShare            = cleanupScreenShare;
 window.toggleScreenShareFullscreen   = toggleScreenShareFullscreen;
+window.setMediaOverlayMode = setMediaOverlayMode;
+window.toggleMediaOverlaySize = function(overlayId) {
+  var overlay = document.getElementById(overlayId);
+  if (overlay) setMediaOverlayMode(overlayId, overlay.classList.contains('media-expanded') ? 'floating' : 'expanded');
+};
+window.minimizeMediaOverlay = minimizeMediaOverlay;
 
 // Auto-initialize fullscreen handlers when DOM is ready
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', _initScreenShareFullscreenHandlers);
+  document.addEventListener('DOMContentLoaded', function() {
+    _initScreenShareFullscreenHandlers();
+    _initDraggableMediaWindows();
+  });
 } else {
   _initScreenShareFullscreenHandlers();
+  _initDraggableMediaWindows();
 }
 

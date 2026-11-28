@@ -14,7 +14,7 @@
  */
 
 const path                                           = require('path');
-const { db, firestoreWithRetry }                     = require('../config/firebase');
+const { auth, db, firestoreWithRetry }                = require('../config/firebase');
 const driveAuthService                               = require('../services/driveAuthService');
 const driveService                                   = require('../services/driveService');
 const { DriveNotConnectedError }                     = require('../services/driveAuthService');
@@ -253,6 +253,17 @@ async function uploadFile(req, res) {
   } catch (e) {
     userDoc = { name: 'Unknown', email: '' };
   }
+  const profileName = userDoc.name || userDoc.displayName || userDoc.username;
+  if ((!profileName || profileName === 'Unknown' || profileName === 'Unknown uploader') && auth) {
+    try {
+      const authUser = await auth.getUser(uid);
+      userDoc = {
+        ...userDoc,
+        name: authUser.displayName || (authUser.email ? authUser.email.split('@')[0] : '') || userDoc.name,
+        email: userDoc.email || authUser.email || '',
+      };
+    } catch (_) {}
+  }
 
   // Get Drive access token for the uploader
   let accessToken;
@@ -382,7 +393,14 @@ async function uploadFile(req, res) {
 
   // Save metadata to Firestore
   const now = new Date().toISOString();
-  const uploaderDisplayName = (userDoc && (userDoc.name || userDoc.displayName || userDoc.username)) || (req.body && req.body.uploaderName) || 'Unknown uploader';
+  const suiteUploader = Array.isArray(suiteData.members)
+    ? suiteData.members.find(member => member.uid === uid)
+    : null;
+  const profileDisplayName = userDoc && (userDoc.name || userDoc.displayName || userDoc.username);
+  const uploaderDisplayName = (profileDisplayName && !['Unknown', 'Unknown uploader', 'Someone'].includes(profileDisplayName)
+    ? profileDisplayName
+    : (suiteUploader && (suiteUploader.name || suiteUploader.displayName || suiteUploader.username))) ||
+    (req.body && req.body.uploaderName) || (userDoc.email ? userDoc.email.split('@')[0] : '') || 'Unknown uploader';
   const fileMetadata = {
     driveFileId:      driveFile.id,
     driveFolderId:    folderId,

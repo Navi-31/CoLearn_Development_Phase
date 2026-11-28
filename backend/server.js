@@ -314,7 +314,13 @@ function getInjectedIndexHtml() {
       databaseURL,
     };
 
-    const injection = `<script>window.__FIREBASE_CONFIG__ = ${JSON.stringify(clientConfig)};</script>`;
+    const turnConfig = {
+      url: (process.env.TURN_SERVER_URL || '').trim(),
+      username: (process.env.TURN_SERVER_USERNAME || '').trim(),
+      credential: (process.env.TURN_SERVER_CREDENTIAL || '').trim(),
+    };
+    const safeJson = (value) => JSON.stringify(value).replace(/</g, '\\u003c');
+    const injection = `<script>window.__FIREBASE_CONFIG__ = ${safeJson(clientConfig)};window.CoLearn_TURN_URL = ${safeJson(turnConfig.url)};window.CoLearn_TURN_USERNAME = ${safeJson(turnConfig.username)};window.CoLearn_TURN_CREDENTIAL = ${safeJson(turnConfig.credential)};</script>`;
     if (html.includes('<!-- Centralized Environment Configuration')) {
       html = html.replace('<!-- Centralized Environment Configuration', `${injection}\n<!-- Centralized Environment Configuration`);
     } else if (html.includes('</head>')) {
@@ -686,6 +692,7 @@ wss.on('connection', (ws) => {
         room.set(uid, ws);
 
         console.log(`[WS] ${uid.slice(0, 8)} joined room ${roomId}`);
+        ws.send(JSON.stringify({ type: 'joined', roomId }));
         return;
       }
 

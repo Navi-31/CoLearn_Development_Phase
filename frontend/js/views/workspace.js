@@ -306,7 +306,7 @@ function _renderRoomHub() {
       <button class="fl-room-hub-btn" onclick="joinVideoCall()">
         <span class="fl-room-hub-icon">&#128249;</span>
         <span class="fl-room-hub-label">Video Call</span>
-        <span class="fl-room-hub-desc">Join with camera &amp; mic</span>
+        <span class="fl-room-hub-desc">Start or join with camera &amp; mic</span>
       </button>
       <button class="fl-room-hub-btn" id="room-hub-voice-btn" onclick="${isVoice ? 'endVoiceCall()' : 'startVoiceCall()'}">
         <span class="fl-room-hub-icon">&#127908;</span>
@@ -461,12 +461,11 @@ function toggleMic() {
   }
 }
 
-function toggleCam() {
+async function toggleCam() {
+  if (typeof window.toggleVideoCamera === 'function') {
+    return window.toggleVideoCamera();
+  }
   AppState.camOn = !AppState.camOn;
-  const btn  = document.getElementById('btn-cam');
-  const icon = btn?.querySelector('.taskbar-icon');
-  if (btn)  btn.classList.toggle('muted', !AppState.camOn);
-  if (icon) icon.textContent = AppState.camOn ? '📹' : '🚫';
 }
 
 /* ─ Chat fly-out ─────────────────────────────────────────────── */

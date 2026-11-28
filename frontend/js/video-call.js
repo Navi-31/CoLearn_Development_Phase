@@ -2,7 +2,7 @@
  *
  * Architecture: passive-first with clean active escalation.
  *
- * Every suite member joins the videoSignaling RTDB room passively
+ * Every suite member joins the suite-scoped WebSocket video-signaling room passively
  * (receiveOnly: true) on suite entry. This allows receiving video
  * streams immediately when any member starts a call.
  *
@@ -32,6 +32,10 @@ let _vcInCall       = false;
 let _vcMicMuted     = false;
 let _vcCameraOff    = false;
 let _vcPinnedPeer   = null;
+let _vcPendingAudio = [];
+let _vcAudioUnlockBound = false;
+let _vcPassiveJoinPromise = null;
+let _vcJoinPromise = null;
 
 /* ── Public: initVideoCall ───────────────────────────────────── */
 async function initVideoCall(suiteId, userId, userName) {
@@ -45,32 +49,29 @@ async function initVideoCall(suiteId, userId, userName) {
   _vcInitialised = true;
   console.info(`[VideoCall] init — suite=${suiteId} user=${userId ? userId.slice(0,6) : 'anon'}`);
 
-  if (typeof window.ensureFirebaseAuth === 'function') {
-    await window.ensureFirebaseAuth(userId).catch(() => {});
-  }
   await _joinVideoSignalingPassively();
+  _updateCamBtnState(_vcInCall, _vcCameraOff);
+  _updateMicBtnState(typeof _voiceMuted !== 'undefined' ? _voiceMuted : true);
 }
 
 /* ── Internal: passive join ──────────────────────────────────── */
 async function _joinVideoSignalingPassively() {
   if (_vcPassiveRoom) {
     console.info('[VideoCall] Passive room already active — skipping duplicate join.');
-    return;
+    return _vcPassiveRoom;
   }
-  if (!window.fsRtdb || !_vcSuiteId || !_vcUserId) {
-    console.warn('[VideoCall] RTDB or suite credentials not available — passive join deferred.');
-    return;
-  }
-
-  if (typeof window.ensureFirebaseAuth === 'function') {
-    await window.ensureFirebaseAuth(_vcUserId).catch(() => {});
+  if (_vcPassiveJoinPromise) return _vcPassiveJoinPromise;
+  if (!_vcSuiteId || !_vcUserId || !window.RoomManager) {
+    console.warn('[VideoCall] Suite credentials or WebRTC signaling are not ready — passive join deferred.');
+    return null;
   }
 
   const path = 'suites/' + _vcSuiteId + '/videoSignaling';
   console.info(`[VideoCall] Joining videoSignaling passively (receiveOnly) — path=${path}`);
 
-  try {
-    _vcPassiveRoom = await RoomManager.join({
+  _vcPassiveJoinPromise = (async function() {
+    try {
+      _vcPassiveRoom = await RoomManager.join({
       roomPath:    path,
       myUid:       _vcUserId,
       myName:      _vcUserName,
@@ -78,22 +79,29 @@ async function _joinVideoSignalingPassively() {
       receiveOnly: true,
       onTrack:     _vcOnTrackPassive,
       onPeerLeft:  _vcOnPeerLeft,
-    });
+      });
 
-    if (_vcPassiveRoom) {
-      console.info('[VideoCall] ✅ Passive signaling room joined. Ready to receive video.');
+      if (_vcPassiveRoom) {
+        console.info('[VideoCall] ✅ Passive signaling room joined. Ready to receive video.');
+      }
+      return _vcPassiveRoom;
+    } catch (e) {
+      console.error('[VideoCall] Passive join error:', e.message);
+      return null;
     }
-  } catch (e) {
-    console.error('[VideoCall] Passive join error:', e.message);
-  }
+  })();
+  try { return await _vcPassiveJoinPromise; }
+  finally { _vcPassiveJoinPromise = null; }
 }
 
 /* ── Public: joinVideoCall ───────────────────────────────────── */
-async function joinVideoCall() {
-  if (typeof window.ensureFirebaseAuth === 'function') {
-    const uid = (window.AppState && window.AppState.currentUser) ? window.AppState.currentUser.uid : _vcUserId;
-    if (uid) await window.ensureFirebaseAuth(uid).catch(() => {});
-  }
+function joinVideoCall() {
+  if (_vcJoinPromise) return _vcJoinPromise;
+  _vcJoinPromise = _startVideoCall();
+  return _vcJoinPromise.finally(function() { _vcJoinPromise = null; });
+}
+
+async function _startVideoCall() {
 
   if (!_vcInitialised) {
     if (window.AppState && window.AppState.currentSuite && window.AppState.currentUser) {
@@ -103,6 +111,8 @@ async function joinVideoCall() {
       return;
     }
   }
+
+  if (_vcPassiveJoinPromise) await _vcPassiveJoinPromise;
 
   if (_vcInCall) {
     _showVCOverlay(true);
@@ -130,6 +140,8 @@ async function joinVideoCall() {
     AppState.camOn = true;
     AppState.activeCallState = 'video';
   }
+  if (typeof setVoiceMute === 'function') setVoiceMute(false);
+  _updateMicBtnState(false);
 
   // Render local tile
   _renderVCLocalTile();
@@ -143,15 +155,22 @@ async function joinVideoCall() {
   const path = 'suites/' + _vcSuiteId + '/videoSignaling';
   console.info(`[VideoCall] Joining videoSignaling as ACTIVE sender — path=${path}`);
 
-  _vcRoom = await RoomManager.join({
-    roomPath:    path,
-    myUid:       _vcUserId,
-    myName:      _vcUserName,
-    localStream: _vcLocalStream,
-    receiveOnly: false,
-    onTrack:     _vcOnTrack,
-    onPeerLeft:  _vcOnPeerLeft,
-  });
+  try {
+    _vcRoom = await RoomManager.join({
+      roomPath:    path,
+      myUid:       _vcUserId,
+      myName:      _vcUserName,
+      localStream: _vcLocalStream,
+      receiveOnly: false,
+      onTrack:     _vcOnTrack,
+      onPeerLeft:  _vcOnPeerLeft,
+    });
+  } catch (error) {
+    console.error('[VideoCall] Active room join failed:', error.message);
+    if (typeof showToast === 'function') showToast('main-toast', '❌ Could not connect to the video call. Check the server connection and try again.', 'dark');
+    await _doLeaveVideoCall();
+    return;
+  }
 
   if (!_vcRoom) {
     if (typeof showToast === 'function') showToast('main-toast', '❌ Could not join video room.', 'dark');
@@ -167,12 +186,17 @@ async function joinVideoCall() {
 
 /* ── Public: leaveVideoCall ──────────────────────────────────── */
 async function leaveVideoCall() {
-  if (!_vcInCall) {
-    _showVCOverlay(false);
-    return;
+  if (_vcInCall) await _doLeaveVideoCall();
+  if (_vcPassiveRoom) {
+    try { await _vcPassiveRoom.leave(); } catch (_) {}
+    _vcPassiveRoom = null;
   }
-  await _doLeaveVideoCall();
-  _joinVideoSignalingPassively();
+  _vcInitialised = false;
+  _vcParticipants = {};
+  _clearAllVideoCallAudio();
+  _showVCOverlay(false);
+  _setVCStatus('');
+  console.info('[VideoCall] Left the video call and stopped receiving video.');
 }
 
 /* ── Internal: full active-call teardown ─────────────────────── */
@@ -188,16 +212,22 @@ async function _doLeaveVideoCall() {
     _vcRoom = null;
   }
 
+  const voiceSessionContinues = typeof _voiceActive !== 'undefined' && _voiceActive;
+  if (!voiceSessionContinues && typeof setVoiceMute === 'function') setVoiceMute(true);
   MediaManager.stopStream(_vcLocalStream);
   _vcLocalStream = null;
 
   const grid = document.getElementById('vc-grid');
   if (grid) grid.innerHTML = '';
+  _clearAllVideoCallAudio();
   _vcParticipants = {};
   _vcPinnedPeer   = null;
 
   _showVCOverlay(false);
   _updateCamBtnState(false, false);
+  _vcMicMuted = voiceSessionContinues && typeof _voiceMuted !== 'undefined' ? _voiceMuted : true;
+  _vcCameraOff = false;
+  _updateMicBtnState(_vcMicMuted);
 
   window.removeEventListener('beforeunload', cleanupVideoCall);
   console.info('[VideoCall] Active call ended.');
@@ -262,6 +292,7 @@ async function cleanupVideoCall() {
     _vcPassiveRoom = null;
   }
 
+  _clearAllVideoCallAudio();
   _vcInitialised = false;
   _vcParticipants = {};
 }
@@ -335,6 +366,7 @@ function _renderOrUpdateRemoteTile(peerId, stream, track) {
 
     const video = document.createElement('video');
     video.autoplay    = true;
+    video.muted       = true; // audio is played through a separate element below
     video.playsInline = true;
     video.setAttribute('playsinline', '');
     video.setAttribute('webkit-playsinline', '');
@@ -357,6 +389,8 @@ function _renderOrUpdateRemoteTile(peerId, stream, track) {
     const lbl = tile.querySelector('.vc-tile-label');
     if (lbl) lbl.textContent = peerName;
   }
+
+  _playVideoCallAudio(peerId, stream);
 
   if (track && track.kind === 'video') {
     track.onmute = () => {
@@ -387,9 +421,63 @@ function _renderOrUpdateRemoteTile(peerId, stream, track) {
   _updateVCGridLayout();
 }
 
+function _playVideoCallAudio(peerId, stream) {
+  if (!stream || !stream.getAudioTracks || !stream.getAudioTracks().length) return;
+  const audioId = 'vc-audio-' + _vcSafeId(peerId);
+  let audio = document.getElementById(audioId);
+  if (!audio) {
+    audio = document.createElement('audio');
+    audio.id = audioId;
+    audio.autoplay = true;
+    audio.playsInline = true;
+    audio.dataset.vcPeer = peerId;
+    audio.style.display = 'none';
+    document.body.appendChild(audio);
+  }
+  if (audio.srcObject !== stream) audio.srcObject = stream;
+  audio.play().then(() => {
+    _vcPendingAudio = _vcPendingAudio.filter(item => item !== audio);
+  }).catch(() => {
+    if (!_vcPendingAudio.includes(audio)) _vcPendingAudio.push(audio);
+    _setupVideoAudioUnlock();
+    if (typeof showToast === 'function') {
+      showToast('main-toast', '🔊 Click anywhere in the room to enable call audio.', 'dark');
+    }
+  });
+}
+
+function _setupVideoAudioUnlock() {
+  if (_vcAudioUnlockBound) return;
+  _vcAudioUnlockBound = true;
+  const unlock = function() {
+    _vcPendingAudio.forEach(audio => audio.play().catch(() => {}));
+    _vcPendingAudio = [];
+    _vcAudioUnlockBound = false;
+  };
+  document.addEventListener('click', unlock, { once: true });
+  document.addEventListener('keydown', unlock, { once: true });
+  document.addEventListener('touchstart', unlock, { once: true });
+}
+
+function _clearVideoCallAudio(peerId) {
+  const audio = document.getElementById('vc-audio-' + _vcSafeId(peerId));
+  if (audio) {
+    try { audio.pause(); audio.srcObject = null; audio.remove(); } catch (_) {}
+  }
+  _vcPendingAudio = _vcPendingAudio.filter(item => item !== audio);
+}
+
+function _clearAllVideoCallAudio() {
+  document.querySelectorAll('audio[data-vc-peer]').forEach(audio => {
+    try { audio.pause(); audio.srcObject = null; audio.remove(); } catch (_) {}
+  });
+  _vcPendingAudio = [];
+}
+
 function _vcOnPeerLeft(peerId) {
   console.info(`[VideoCall] Peer left: ${peerId.slice(0,6)}`);
   delete _vcParticipants[peerId];
+  _clearVideoCallAudio(peerId);
 
   const tile = document.getElementById('vc-tile-' + _vcSafeId(peerId));
   if (tile) {
@@ -497,7 +585,12 @@ function _vcMakeAvatar(name, sub) {
 /* ── UI state updaters ──────────────────────────────────────── */
 function _showVCOverlay(show) {
   const el = document.getElementById('video-call-overlay');
-  if (el) el.classList.toggle('hidden', !show);
+  if (el) {
+    if (show && el.classList.contains('hidden') && typeof window.setMediaOverlayMode === 'function') {
+      window.setMediaOverlayMode(el.id, 'floating');
+    }
+    el.classList.toggle('hidden', !show);
+  }
   const toolbar = document.querySelector('.bottom-toolbar');
   if (toolbar) {
     if (show) {
@@ -516,32 +609,40 @@ function _setVCStatus(text) {
 }
 
 function _updateCamBtnState(inCall, camOff) {
-  const tbCam = document.getElementById('tb-btn-cam');
-  if (tbCam) {
+  [document.getElementById('tb-btn-cam'), document.getElementById('vc-btn-cam')].forEach(tbCam => {
+    if (!tbCam) return;
     if (!inCall) {
       tbCam.classList.remove('active-tool', 'muted');
       tbCam.style.color = 'var(--fl-text-hi, #333)';
       tbCam.title = 'Start Video Call';
+      if (tbCam.id === 'vc-btn-cam') tbCam.innerHTML = '<span class="material-symbols-outlined text-sm">videocam</span><span>Start Video</span>';
     } else if (camOff) {
       tbCam.classList.add('muted');
       tbCam.style.color = '#dc3545';
       tbCam.title = 'Turn Camera On';
+      if (tbCam.id === 'vc-btn-cam') tbCam.innerHTML = '<span class="material-symbols-outlined text-sm">videocam</span><span>Camera Off</span>';
     } else {
       tbCam.classList.remove('muted');
       tbCam.classList.add('active-tool');
       tbCam.style.color = '#2563eb';
       tbCam.title = 'Turn Camera Off';
+      if (tbCam.id === 'vc-btn-cam') tbCam.innerHTML = '<span class="material-symbols-outlined text-sm">videocam_off</span><span>Camera On</span>';
     }
-  }
+  });
 }
 
 function _updateMicBtnState(muted) {
-  const tbMic = document.getElementById('tb-btn-mic');
-  if (tbMic) {
+  [document.getElementById('tb-btn-mic'), document.getElementById('vc-btn-mic')].forEach(tbMic => {
+    if (!tbMic) return;
     tbMic.classList.toggle('muted', muted);
     tbMic.style.color = muted ? '#dc3545' : 'var(--fl-text-hi, #333)';
     tbMic.title = muted ? 'Unmute Microphone' : 'Mute Microphone';
-  }
+    if (tbMic.id === 'vc-btn-mic') {
+      tbMic.innerHTML = muted
+        ? '<span class="material-symbols-outlined text-sm">mic_off</span><span>Mic Off</span>'
+        : '<span class="material-symbols-outlined text-sm">mic</span><span>Mic On</span>';
+    }
+  });
 }
 
 function _vcSafeId(id) {

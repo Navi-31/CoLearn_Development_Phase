@@ -24,6 +24,20 @@ var DocumentRenderer = (function () {
     return div.innerHTML;
   }
 
+  function _getUploaderName(file) {
+    file = file || {};
+    var name = file.uploadedByName || file.uploaderName || file.ownerName;
+    if (name && name !== 'Unknown' && name !== 'Unknown uploader' && name !== 'Someone') return name;
+    var uid = file.uploaderUid || file.ownerUid;
+    var state = window.AppState || {};
+    if (uid && state.currentUser && state.currentUser.uid === uid) {
+      return state.currentUser.name || state.currentUser.displayName || state.currentUser.username || 'You';
+    }
+    var members = state.currentSuite && Array.isArray(state.currentSuite.members) ? state.currentSuite.members : [];
+    var member = uid && members.find(function(candidate) { return candidate.uid === uid || candidate.id === uid; });
+    return (member && (member.name || member.displayName || member.username)) || name || 'Unknown uploader';
+  }
+
   function _getDriveFileIcon(mimeType, fileName) {
     var mime = (mimeType || '').toLowerCase();
     var name = (fileName || '').toLowerCase();
@@ -58,14 +72,14 @@ var DocumentRenderer = (function () {
       card.dataset.fileType = file.fileType || 'other';
 
       var icon = _getDriveFileIcon(file.mimeType, file.fileName);
-      var uploader = file.uploadedByName || file.uploaderName || file.ownerName || 'Unknown uploader';
+      var uploader = _getUploaderName(file);
       var uploadedAt = file.uploadedAt ? new Date(file.uploadedAt).toLocaleDateString() : '';
 
       card.innerHTML =
         '<div class="doc-pending-icon">' + icon + '</div>' +
         '<div class="doc-pending-info">' +
           '<div class="doc-pending-name" title="' + escapeHtml(file.fileName || '') + '">' + escapeHtml(file.fileName || 'Untitled') + '</div>' +
-          '<div class="doc-pending-uploader" style="font-size:0.75rem;color:#587D90;margin-top:2px;">Uploaded by <span style="font-weight:600;color:#2C2C2C;">' + escapeHtml(uploader) + '</span>' + (uploadedAt ? ' · ' + uploadedAt : '') + '</div>' +
+          '<div class="doc-upload-credit"><span>Uploaded by</span><strong>' + escapeHtml(uploader) + '</strong>' + (uploadedAt ? '<span>· ' + escapeHtml(uploadedAt) + '</span>' : '') + '</div>' +
         '</div>';
 
       // Left click opens overlay
@@ -90,6 +104,8 @@ var DocumentRenderer = (function () {
       var card = document.createElement('div');
       card.className = 'doc-pending-card';
       card.id = 'doc-card-' + doc.id;
+      var uploader = doc.uploaderName || doc.uploadedByName || doc.selectedBy ||
+        (window.AppState && window.AppState.currentUser && (window.AppState.currentUser.name || window.AppState.currentUser.displayName)) || 'You';
 
       var progressHtml = '';
       if (doc.status === 'uploading') {
@@ -120,6 +136,7 @@ var DocumentRenderer = (function () {
         '<div class="doc-pending-icon">' + _getDriveFileIcon('', doc.name) + '</div>' +
         '<div class="doc-pending-info" style="align-items:flex-start!important;width:100%;">' +
           '<div class="doc-pending-name" style="width:100%;text-align:left;" title="' + escapeHtml(doc.name || '') + '">' + escapeHtml(doc.name || 'Untitled') + '</div>' +
+          '<div class="doc-upload-credit"><span>Uploaded by</span><strong>' + escapeHtml(uploader) + '</strong></div>' +
           progressHtml +
         '</div>' + actionsHtml;
 
@@ -194,7 +211,7 @@ var DocumentRenderer = (function () {
 
       var mimeType = (file.mimeType || '').toLowerCase();
       var fileName = file.fileName || 'Document';
-      var uploader = file.uploadedByName || file.uploaderName || file.ownerName || 'Unknown uploader';
+      var uploader = _getUploaderName(file);
       var icon = _getDriveFileIcon(mimeType, fileName);
       var downloadUrl = file.driveDownloadLink || file.driveWebViewLink || '#';
       var embedUrl = file.driveEmbedUrl || (mimeType.includes('pdf') || fileName.toLowerCase().endsWith('.pdf') ? file.driveWebViewLink : '');
