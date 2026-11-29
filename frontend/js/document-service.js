@@ -832,6 +832,8 @@ function renderPendingDocuments() {
   if (!list) return;
 
   var docs = window.DocumentService.queue.getAll();
+  var uploadBar = document.getElementById('pending-docs-upload-bar');
+  if (uploadBar) uploadBar.style.display = docs.length ? 'block' : 'none';
 
   // Remove existing pending cards only (not Drive file cards)
   var pendingCards = list.querySelectorAll('.doc-pending-card:not(.drive-file-card)');
@@ -1069,6 +1071,8 @@ function clearSuiteDocState(opts) {
   if (!preserveQueue && window.DocumentService && window.DocumentService.queue) {
     window.DocumentService.queue.clear();
     _clearQueueStorage();
+    var uploadBar = document.getElementById('pending-docs-upload-bar');
+    if (uploadBar) uploadBar.style.display = 'none';
   }
 
   // Reset viewer to placeholder

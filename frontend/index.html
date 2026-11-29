@@ -976,33 +976,18 @@
           <div id="join-request-container" style="display:none;" class="p-4 bg-amber-50 border border-amber-200 rounded-xl"></div>
 
           <!-- File Category Grid (#ws-file-category-grid) -->
-          <div>
-            <h3 class="text-sm font-bold text-[#2C2C2C] mb-3 flex items-center gap-2">
-              <span class="material-symbols-outlined text-[#0247AE]">folder_open</span>
-              <span>Document Categories</span>
-            </h3>
-            <div id="ws-file-category-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-4">
-              <!-- Dynamically populated or rendered with academic folders -->
-              <div class="bg-white border border-[#E1DFE2] rounded-lg p-4 hover:border-[#0247AE] transition-all cursor-pointer" onclick="setWSState('docs')">
-                <span class="material-symbols-outlined text-2xl text-[#0247AE] mb-1">menu_book</span>
-                <div class="text-sm font-bold text-[#2C2C2C]">Lecture Notes</div>
-                <div class="text-xs text-[#587D90] mt-0.5">Course handouts &amp; summaries</div>
-              </div>
-              <div class="bg-white border border-[#E1DFE2] rounded-lg p-4 hover:border-[#0247AE] transition-all cursor-pointer" onclick="setWSState('docs')">
-                <span class="material-symbols-outlined text-2xl text-[#0247AE] mb-1">assignment</span>
-                <div class="text-sm font-bold text-[#2C2C2C]">Problem Sets</div>
-                <div class="text-xs text-[#587D90] mt-0.5">Exercises &amp; homework proofs</div>
-              </div>
-              <div class="bg-white border border-[#E1DFE2] rounded-lg p-4 hover:border-[#0247AE] transition-all cursor-pointer" onclick="setWSState('docs')">
-                <span class="material-symbols-outlined text-2xl text-[#0247AE] mb-1">article</span>
-                <div class="text-sm font-bold text-[#2C2C2C]">Research Papers</div>
-                <div class="text-xs text-[#587D90] mt-0.5">Preprints &amp; journal articles</div>
-              </div>
-              <div class="bg-white border border-[#E1DFE2] rounded-lg p-4 hover:border-[#0247AE] transition-all cursor-pointer" onclick="setWSState('docs')">
-                <span class="material-symbols-outlined text-2xl text-[#0247AE] mb-1">quiz</span>
-                <div class="text-sm font-bold text-[#2C2C2C]">Practice Exams</div>
-                <div class="text-xs text-[#587D90] mt-0.5">Study quizzes &amp; exam solutions</div>
-              </div>
+          <div class="bg-[#1E1E1E] border border-[#414141] rounded-xl p-6 shadow-[0_4px_20px_rgba(0,0,0,0.25)]">
+            <div class="flex items-center justify-between mb-4">
+              <h3 class="text-sm font-bold text-[#F5F5F5] flex items-center gap-2">
+                <span class="material-symbols-outlined text-[#0078D4]">folder_open</span>
+                <span>Document Categories</span>
+              </h3>
+              <button type="button" onclick="setWSState('docs')" class="text-xs font-semibold text-[#0078D4] hover:underline cursor-pointer">
+                View All in Documents →
+              </button>
+            </div>
+            <div id="ws-file-category-grid" class="ms-start-grid">
+              <!-- Dynamically populated with Microsoft Start-style category tiles by file-grid.js -->
             </div>
           </div>
 
@@ -1255,22 +1240,71 @@
             </div>
           </div>
 
-          <!-- Pending / Uploaded Documents Grid -->
-          <div class="bg-white border border-[#E1DFE2] rounded-xl p-6 shadow-[0_1px_4px_rgba(45,67,88,0.04)]">
-            <div class="flex items-center justify-between mb-4">
-              <h4 class="text-sm font-bold text-[#2C2C2C] flex items-center gap-2">
-                <span class="material-symbols-outlined text-[#0247AE]">description</span>
-                <span>Suite Documents Repository</span>
-              </h4>
-              <button type="button" id="btn-upload-all-docs" onclick="uploadAllPendingDocuments()" style="display:none;" class="btn-primary-stitch text-xs py-1 px-2.5 rounded cursor-pointer">
-                Upload All Queued
-              </button>
+          <!-- Redesigned Document View (Microsoft Start + Windows File Explorer Style) -->
+          <div id="colearn-doc-view" class="ms-doc-view">
+            <!-- Active Upload Queue (Preserves upload feedback & progress from document-service.js) -->
+            <div id="pending-docs-upload-bar" style="display:none;margin-bottom:1rem;">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-xs font-bold text-[#F5F5F5]">Active Document Uploads</span>
+                <button type="button" id="btn-upload-all-docs" onclick="uploadAllPendingDocuments()" style="display:none;" class="btn-primary-stitch text-xs py-1 px-2.5 rounded cursor-pointer">
+                  Upload All Queued
+                </button>
+              </div>
+              <div id="pending-docs-list" class="doc-upload-queue"></div>
+            </div>
+            <div id="pending-docs-empty" style="display:none;"></div>
+
+            <!-- SCREEN 1: Microsoft Start Menu-Style Category Overview (Reference 1) -->
+            <div id="doc-screen-overview" class="doc-view-screen">
+              <div class="ms-doc-view-header">
+                <div class="ms-doc-view-title-group">
+                  <h3 class="ms-doc-view-heading">
+                    <span class="material-symbols-outlined text-xl text-[#0078D4]">grid_view</span>
+                    <span>Document Categories</span>
+                  </h3>
+                  <p class="ms-doc-view-subheading">Select a category tile to explore files in Windows desktop view</p>
+                </div>
+                <div class="ms-doc-view-actions">
+                  <button type="button" onclick="handleDocumentUpload()" class="ms-quick-upload-btn" title="Upload a document">
+                    <span class="material-symbols-outlined text-sm">upload</span>
+                    <span>Upload Document</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 2x2 Balanced Category Grid (PDF, DOCX, PPTX, Images) -->
+              <div id="ms-category-grid" class="ms-start-grid">
+                <!-- Dynamically populated by file-grid.js -->
+              </div>
             </div>
 
-            <div id="pending-docs-list"></div>
-            <div id="pending-docs-empty" class="text-center py-10 text-[#587D90]">
-              <span class="material-symbols-outlined text-3xl mb-1 text-[#A2B5B9]">folder_open</span>
-              <p class="text-xs">No documents uploaded to this suite yet.</p>
+            <!-- SCREEN 2: Windows File Explorer-Style Document Grid (Reference 2) -->
+            <div id="doc-screen-explorer" class="doc-view-screen" style="display:none;">
+              <div class="win-explorer-header">
+                <div class="win-explorer-nav-left">
+                  <button type="button" class="win-explorer-back-btn" onclick="closeCategoryExplorer()" title="Back to Categories (Esc)">
+                    <span class="material-symbols-outlined text-base">arrow_back</span>
+                    <span>All Categories</span>
+                  </button>
+                  <div class="win-explorer-crumb">
+                    <span class="win-crumb-root" onclick="closeCategoryExplorer()" title="Return to Overview">Documents</span>
+                    <span class="win-crumb-sep">/</span>
+                    <span id="win-crumb-category" class="win-crumb-cat">PDF</span>
+                  </div>
+                  <span id="win-category-count-badge" class="win-count-pill">0 files</span>
+                </div>
+                <div class="win-explorer-nav-right">
+                  <button type="button" onclick="handleDocumentUpload()" class="win-upload-btn" title="Upload to this category">
+                    <span class="material-symbols-outlined text-sm">upload_file</span>
+                    <span id="win-upload-btn-label">Upload File</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- File Explorer Responsive Icon Grid (Desktop Explorer Aesthetic) -->
+              <div id="win-explorer-grid" class="win-explorer-grid">
+                <!-- Dynamically populated by file-grid.js with desktop icon grid -->
+              </div>
             </div>
           </div>
         </div>

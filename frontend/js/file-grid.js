@@ -1,88 +1,350 @@
 'use strict';
 /**
- * file-grid.js – CoLearn Suite Document File System
+ * file-grid.js – CoLearn Visual Document Browser
  * ─────────────────────────────────────────────────────────────────
- * Renders a Windows Explorer-style categorized file grid in #ws-state-invite.
- * Hooks into existing document-service.js data (zero modifications to that file).
- * 
- * Categories: PDF · DOCX · PPTX · Images · Other
- * 
- * Functions exposed to window:
- *   openCategoryModal(cat)
- *   closeCategoryModal()
- *   renameDriveFile(fileId, suiteId)
- *   fileGridInit()
+ * Implements a two-level visual document browsing experience:
+ *   Level 1: Microsoft Start Menu-style grouped category tiles (PDF, DOCX, PPTX, Images)
+ *   Level 2: Windows File Explorer-style icon grid with desktop file layout
+ *
+ * Direct visual reference:
+ *   - Reference 1: Microsoft Start 2x2 grouped tiles
+ *   - Reference 2: Windows File Explorer large icon grid layout
  */
 
 /* ═══════════════════════════════════════════════════════════════
-   CONSTANTS & STATE
+   CATEGORY DEFINITIONS & CONSTANTS
    ═══════════════════════════════════════════════════════════════ */
 
 const FL_CATS = {
-  pdf:   { label: 'PDF Documents',   icon: '📄', ext: ['pdf'],                      color: '#dc2626' },
-  docx:  { label: 'Word Documents',  icon: '📝', ext: ['doc', 'docx'],              color: '#2563eb' },
-  pptx:  { label: 'Presentations',   icon: '📊', ext: ['ppt', 'pptx'],             color: '#ea580c' },
-  image: { label: 'Images',          icon: '🖼️',  ext: ['jpg','jpeg','png','gif','webp','bmp','svg'], color: '#7c3aed' },
-  other: { label: 'Other Files',     icon: '📁', ext: [],                            color: '#475569' },
+  pdf: {
+    key: 'pdf',
+    label: 'PDF',
+    fullLabel: 'PDF Documents',
+    ext: ['pdf'],
+    color: '#E53935',
+    accentLight: '#FFEBEE',
+  },
+  docx: {
+    key: 'docx',
+    label: 'DOCX',
+    fullLabel: 'Word Documents',
+    ext: ['docx', 'doc', 'txt', 'rtf', 'odt', 'csv', 'xlsx', 'xls'],
+    color: '#185ABD',
+    accentLight: '#DCEBFA',
+  },
+  pptx: {
+    key: 'pptx',
+    label: 'PPTX',
+    fullLabel: 'PowerPoint Presentations',
+    ext: ['pptx', 'ppt', 'odp', 'key'],
+    color: '#D24726',
+    accentLight: '#FBE5DE',
+  },
+  image: {
+    key: 'image',
+    label: 'Images',
+    fullLabel: 'Photos & Images',
+    ext: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'ico', 'tiff'],
+    color: '#F5F5F5',
+    accentLight: '#333333',
+  },
 };
 
-// Local rename overrides: { firestoreFileId: 'Display Name' }
-// Stored per-suite in localStorage as colearn_renames_{suiteId}
+// State
 let _flRenames = {};
 let _flCurrentFiles = [];
 let _flCurrentSuiteId = null;
-let _flCurrentModalCat = null;
+let _flCurrentExpandedCat = null;
+let _flCtxMenu = null;
 
 /* ═══════════════════════════════════════════════════════════════
-   INITIALISATION — called from initWorkspace() or after file load
+   INITIALISATION
    ═══════════════════════════════════════════════════════════════ */
 
 function fileGridInit() {
-  _ensureCategoryGridContainer();
-  _ensureModalDOM();
-  _flCurrentSuiteId = AppState.currentSuite && AppState.currentSuite.id;
+  _flCurrentSuiteId = (window.AppState && window.AppState.currentSuite) ? window.AppState.currentSuite.id : null;
   _loadLocalRenames(_flCurrentSuiteId);
 
-  // Hook: observe #pending-docs-list mutations to auto-refresh grid
-  // when document-service.js updates the list
+  // Hook into pending-docs-list mutations to auto-refresh when document-service adds or removes files
   const pendingList = document.getElementById('pending-docs-list');
   if (pendingList && !pendingList._flObserving) {
     pendingList._flObserving = true;
     const mo = new MutationObserver(() => {
-      // Re-render grid when document-service.js updates the list
       renderFileGrid(_flCurrentFiles);
     });
     mo.observe(pendingList, { childList: true, subtree: true });
   }
+
+  // Bind keyboard Escape to collapse expanded view
+  if (!window._flEscapeBound) {
+    window._flEscapeBound = true;
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && _flCurrentExpandedCat) {
+        closeCategoryExplorer();
+      }
+    });
+  }
+
+  // Close context menu on outside click
+  document.addEventListener('click', _closeFileCtxMenu);
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   MAIN RENDER
+   CATEGORIZATION & METADATA HELPERS
+   ═══════════════════════════════════════════════════════════════ */
+
+function _categorizeFiles(files) {
+  const result = { pdf: [], docx: [], pptx: [], image: [] };
+
+  for (const file of files) {
+    const cat = _getFileCategory(file);
+    if (result[cat]) {
+      result[cat].push(file);
+    } else {
+      // Fallback: put in DOCX/General documents bucket so no file is lost
+      result.docx.push(file);
+    }
+  }
+
+  return result;
+}
+
+function _getFileCategory(file) {
+  const mime = ((file && file.mimeType) || '').toLowerCase();
+  const name = ((file && file.fileName) || '').toLowerCase();
+  const ext = _getExt(name);
+
+  if (ext === 'pdf' || mime.includes('pdf')) return 'pdf';
+  if (['docx', 'doc', 'txt', 'rtf', 'odt', 'csv', 'xlsx', 'xls'].includes(ext) || mime.includes('word') || mime.includes('document')) return 'docx';
+  if (['pptx', 'ppt', 'odp', 'key'].includes(ext) || mime.includes('presentation') || mime.includes('powerpoint')) return 'pptx';
+  if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'ico', 'tiff'].includes(ext) || mime.includes('image')) return 'image';
+
+  // Unknown extensions fall into docx bucket as general document
+  return 'docx';
+}
+
+function _getExt(fileName) {
+  const parts = String(fileName || '').toLowerCase().split('.');
+  return parts.length > 1 ? parts[parts.length - 1] : '';
+}
+
+function _getUploaderName(file) {
+  file = file || {};
+  const stored = file.uploadedByName || file.uploaderName || file.ownerName;
+  if (stored && !['Unknown', 'Unknown uploader', 'Someone'].includes(stored)) return stored;
+  const uid = file.uploaderUid || file.ownerUid;
+  const state = window.AppState || {};
+  if (uid && state.currentUser && state.currentUser.uid === uid) {
+    return state.currentUser.name || state.currentUser.displayName || state.currentUser.username || 'You';
+  }
+  const members = (state.currentSuite && Array.isArray(state.currentSuite.members)) ? state.currentSuite.members : [];
+  const member = uid && members.find(m => m.uid === uid || m.id === uid);
+  return (member && (member.name || member.displayName || member.username)) || stored || (file.ownerEmail ? file.ownerEmail.split('@')[0] : '') || 'Unknown uploader';
+}
+
+function _getImageThumbnailUrl(file) {
+  if (!file) return '';
+  return file.thumbnail || file.driveThumbnailUrl || file.thumbnailLink || file.driveDownloadLink || file.driveWebViewLink || '';
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   EXACT DOCUMENT ICON SVGs
    ═══════════════════════════════════════════════════════════════ */
 
 /**
- * Called after files are loaded. Accepts the same `files` array
- * that document-service.js uses for #pending-docs-list.
+ * Standard Red PDF Document Icon
+ * Matches Windows desktop PDF icon: white folded page, drop shadow, red branding banner.
+ */
+function _renderPdfIcon(size) {
+  if (size === 'small') {
+    return `
+      <svg width="34" height="42" viewBox="0 0 34 42" fill="none" xmlns="http://www.w3.org/2000/svg" class="win-icon-svg" aria-label="PDF Document">
+        <path d="M4 2C4 1.44772 4.44772 1 5 1H24L31 8V40C31 40.5523 30.5523 41 30 41H5C4.44772 41 4 40.5523 4 40V2Z" fill="#FFFFFF"/>
+        <path d="M24 1V8H31L24 1Z" fill="#D8D8D8"/>
+        <line x1="8" y1="12" x2="20" y2="12" stroke="#CBD5E1" stroke-width="1.5" stroke-linecap="round"/>
+        <line x1="8" y1="16" x2="26" y2="16" stroke="#CBD5E1" stroke-width="1.5" stroke-linecap="round"/>
+        <rect x="4" y="24" width="27" height="12" rx="1.5" fill="#E53935"/>
+        <text x="17.5" y="33" fill="#FFFFFF" font-family="'Segoe UI', Roboto, sans-serif" font-size="7.5" font-weight="900" text-anchor="middle" letter-spacing="0.5">PDF</text>
+      </svg>`;
+  }
+
+  return `
+    <svg width="58" height="70" viewBox="0 0 58 70" fill="none" xmlns="http://www.w3.org/2000/svg" class="win-icon-svg" aria-label="PDF Document">
+      <defs>
+        <filter id="pdf-sh" x="-2" y="0" width="62" height="74" filterUnits="userSpaceOnUse">
+          <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.45"/>
+        </filter>
+      </defs>
+      <g filter="url(#pdf-sh)">
+        <path d="M6 3C6 1.89543 6.89543 1 8 1H40L52 13V65C52 66.1046 51.1046 67 50 67H8C6.89543 67 6 66.1046 6 65V3Z" fill="#FFFFFF"/>
+        <path d="M40 1V13H52L40 1Z" fill="#D0D0D0"/>
+        <path d="M40 13H52L40 1V13Z" fill="#E2E2E2"/>
+      </g>
+      <line x1="14" y1="20" x2="34" y2="20" stroke="#CBD5E1" stroke-width="2" stroke-linecap="round"/>
+      <line x1="14" y1="26" x2="44" y2="26" stroke="#CBD5E1" stroke-width="2" stroke-linecap="round"/>
+      <line x1="14" y1="32" x2="38" y2="32" stroke="#CBD5E1" stroke-width="2" stroke-linecap="round"/>
+      <rect x="6" y="42" width="46" height="19" rx="2" fill="#E53935"/>
+      <text x="29" y="56" fill="#FFFFFF" font-family="'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="900" text-anchor="middle" letter-spacing="1">PDF</text>
+    </svg>`;
+}
+
+/**
+ * Microsoft Word-style Blue Document Icon
+ * Features Word blue branding (#185ABD), folded corner, and DOCX banner.
+ */
+function _renderDocxIcon(size) {
+  if (size === 'small') {
+    return `
+      <svg width="34" height="42" viewBox="0 0 34 42" fill="none" xmlns="http://www.w3.org/2000/svg" class="win-icon-svg" aria-label="Word Document">
+        <path d="M4 2C4 1.44772 4.44772 1 5 1H24L31 8V40C31 40.5523 30.5523 41 30 41H5C4.44772 41 4 40.5523 4 40V2Z" fill="#FFFFFF"/>
+        <path d="M24 1V8H31L24 1Z" fill="#D8D8D8"/>
+        <line x1="8" y1="12" x2="20" y2="12" stroke="#CBD5E1" stroke-width="1.5" stroke-linecap="round"/>
+        <line x1="8" y1="16" x2="26" y2="16" stroke="#CBD5E1" stroke-width="1.5" stroke-linecap="round"/>
+        <rect x="4" y="24" width="27" height="12" rx="1.5" fill="#185ABD"/>
+        <text x="17.5" y="33" fill="#FFFFFF" font-family="'Segoe UI', Roboto, sans-serif" font-size="7" font-weight="900" text-anchor="middle" letter-spacing="0.4">DOCX</text>
+      </svg>`;
+  }
+
+  return `
+    <svg width="58" height="70" viewBox="0 0 58 70" fill="none" xmlns="http://www.w3.org/2000/svg" class="win-icon-svg" aria-label="Word Document">
+      <defs>
+        <filter id="docx-sh" x="-2" y="0" width="62" height="74" filterUnits="userSpaceOnUse">
+          <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.45"/>
+        </filter>
+      </defs>
+      <g filter="url(#docx-sh)">
+        <path d="M6 3C6 1.89543 6.89543 1 8 1H40L52 13V65C52 66.1046 51.1046 67 50 67H8C6.89543 67 6 66.1046 6 65V3Z" fill="#FFFFFF"/>
+        <path d="M40 1V13H52L40 1Z" fill="#D0D0D0"/>
+        <path d="M40 13H52L40 1V13Z" fill="#E2E2E2"/>
+      </g>
+      <line x1="14" y1="20" x2="34" y2="20" stroke="#CBD5E1" stroke-width="2" stroke-linecap="round"/>
+      <line x1="14" y1="26" x2="44" y2="26" stroke="#CBD5E1" stroke-width="2" stroke-linecap="round"/>
+      <line x1="14" y1="32" x2="40" y2="32" stroke="#CBD5E1" stroke-width="2" stroke-linecap="round"/>
+      <rect x="6" y="42" width="46" height="19" rx="2" fill="#185ABD"/>
+      <text x="29" y="56" fill="#FFFFFF" font-family="'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="900" text-anchor="middle" letter-spacing="0.5">DOCX</text>
+    </svg>`;
+}
+
+/**
+ * Microsoft PowerPoint-style Red/Orange Document Icon
+ * Features terracotta branding (#D24726), presentation pie graphic, and PPTX banner.
+ * Clearly distinct from the PDF red icon.
+ */
+function _renderPptxIcon(size) {
+  if (size === 'small') {
+    return `
+      <svg width="34" height="42" viewBox="0 0 34 42" fill="none" xmlns="http://www.w3.org/2000/svg" class="win-icon-svg" aria-label="PowerPoint Presentation">
+        <path d="M4 2C4 1.44772 4.44772 1 5 1H24L31 8V40C31 40.5523 30.5523 41 30 41H5C4.44772 41 4 40.5523 4 40V2Z" fill="#FFFFFF"/>
+        <path d="M24 1V8H31L24 1Z" fill="#D8D8D8"/>
+        <circle cx="17.5" cy="16" r="5" fill="#FDBA74"/>
+        <path d="M17.5 11 A 5 5 0 0 1 22.5 16 L 17.5 16 Z" fill="#D24726"/>
+        <rect x="4" y="24" width="27" height="12" rx="1.5" fill="#D24726"/>
+        <text x="17.5" y="33" fill="#FFFFFF" font-family="'Segoe UI', Roboto, sans-serif" font-size="7" font-weight="900" text-anchor="middle" letter-spacing="0.4">PPTX</text>
+      </svg>`;
+  }
+
+  return `
+    <svg width="58" height="70" viewBox="0 0 58 70" fill="none" xmlns="http://www.w3.org/2000/svg" class="win-icon-svg" aria-label="PowerPoint Presentation">
+      <defs>
+        <filter id="pptx-sh" x="-2" y="0" width="62" height="74" filterUnits="userSpaceOnUse">
+          <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.45"/>
+        </filter>
+      </defs>
+      <g filter="url(#pptx-sh)">
+        <path d="M6 3C6 1.89543 6.89543 1 8 1H40L52 13V65C52 66.1046 51.1046 67 50 67H8C6.89543 67 6 66.1046 6 65V3Z" fill="#FFFFFF"/>
+        <path d="M40 1V13H52L40 1Z" fill="#D0D0D0"/>
+        <path d="M40 13H52L40 1V13Z" fill="#E2E2E2"/>
+      </g>
+      <!-- Presentation Graphic -->
+      <path d="M17 31 A 7.5 7.5 0 0 1 24.5 23.5 V 31 Z" fill="#F97316"/>
+      <path d="M24.5 31 V 23.5 A 7.5 7.5 0 1 1 17 31 Z" fill="#D24726"/>
+      <line x1="30" y1="24" x2="42" y2="24" stroke="#CBD5E1" stroke-width="2" stroke-linecap="round"/>
+      <line x1="30" y1="29" x2="40" y2="29" stroke="#CBD5E1" stroke-width="2" stroke-linecap="round"/>
+      <rect x="6" y="42" width="46" height="19" rx="2" fill="#D24726"/>
+      <text x="29" y="56" fill="#FFFFFF" font-family="'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="900" text-anchor="middle" letter-spacing="0.5">PPTX</text>
+    </svg>`;
+}
+
+/**
+ * Image Document Icon or Thumbnail
+ * Uses real image thumbnail when available; falls back to clean light image-sheet icon.
+ */
+function _renderImageIcon(file, size) {
+  const thumbUrl = _getImageThumbnailUrl(file);
+
+  if (thumbUrl && size !== 'small') {
+    return `
+      <div class="win-img-thumb-frame">
+        <img src="${_esc(thumbUrl)}" alt="${_esc(file.fileName || 'Image')}" class="win-img-thumb" loading="lazy"
+             onerror="this.parentElement.outerHTML=_renderImageFallbackSvg('large');"/>
+      </div>`;
+  }
+
+  if (thumbUrl && size === 'small') {
+    return `
+      <div class="ms-mini-thumb-wrap">
+        <img src="${_esc(thumbUrl)}" alt="" class="ms-mini-thumb" loading="lazy"
+             onerror="this.parentElement.outerHTML=_renderImageFallbackSvg('small');"/>
+      </div>`;
+  }
+
+  return _renderImageFallbackSvg(size);
+}
+
+function _renderImageFallbackSvg(size) {
+  if (size === 'small') {
+    return `
+      <svg width="34" height="42" viewBox="0 0 34 42" fill="none" xmlns="http://www.w3.org/2000/svg" class="win-icon-svg" aria-label="Image File">
+        <path d="M4 2C4 1.44772 4.44772 1 5 1H24L31 8V40C31 40.5523 30.5523 41 30 41H5C4.44772 41 4 40.5523 4 40V2Z" fill="#F8FAFC"/>
+        <path d="M24 1V8H31L24 1Z" fill="#E2E8F0"/>
+        <circle cx="12" cy="18" r="2.5" fill="#F59E0B"/>
+        <path d="M9 34L15 26L20 31L23 28L27 34H9Z" fill="#64748B"/>
+        <rect x="4" y="36" width="27" height="4" fill="#94A3B8"/>
+      </svg>`;
+  }
+
+  return `
+    <svg width="58" height="70" viewBox="0 0 58 70" fill="none" xmlns="http://www.w3.org/2000/svg" class="win-icon-svg" aria-label="Image File">
+      <defs>
+        <filter id="img-sh" x="-2" y="0" width="62" height="74" filterUnits="userSpaceOnUse">
+          <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.35"/>
+        </filter>
+      </defs>
+      <g filter="url(#img-sh)">
+        <path d="M6 3C6 1.89543 6.89543 1 8 1H40L52 13V65C52 66.1046 51.1046 67 50 67H8C6.89543 67 6 66.1046 6 65V3Z" fill="#F8FAFC"/>
+        <path d="M40 1V13H52L40 1Z" fill="#E2E8F0"/>
+        <path d="M40 13H52L40 1V13Z" fill="#CBD5E1"/>
+      </g>
+      <rect x="12" y="18" width="34" height="42" rx="3" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1.5"/>
+      <circle cx="21" cy="28" r="3.5" fill="#F59E0B"/>
+      <path d="M15 54L23 41L29 48L34 43L43 54H15Z" fill="#64748B"/>
+    </svg>`;
+}
+
+function _renderFileIcon(cat, file, size) {
+  if (cat === 'pdf') return _renderPdfIcon(size);
+  if (cat === 'docx') return _renderDocxIcon(size);
+  if (cat === 'pptx') return _renderPptxIcon(size);
+  if (cat === 'image') return _renderImageIcon(file, size);
+  return _renderDocxIcon(size);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   MAIN RENDER — SCREEN 1 & SCREEN 2
+   ═══════════════════════════════════════════════════════════════ */
+
+/**
+ * Main entry point called after files are loaded from REST or realtime listeners.
+ * Renders the Microsoft Start category tiles and updates the expanded File Explorer view if open.
  */
 function renderFileGrid(files) {
-  _flCurrentFiles = files || [];
-  _flCurrentSuiteId = AppState.currentSuite && AppState.currentSuite.id;
+  _flCurrentFiles = Array.isArray(files) ? files : [];
+  _flCurrentSuiteId = (window.AppState && window.AppState.currentSuite) ? window.AppState.currentSuite.id : null;
 
-  const grid = document.getElementById('ws-file-category-grid');
-  if (!grid) return;
-
-  // Show/hide home-state Drive connect banner
+  // Mirror Drive status
   const driveConnected = (typeof _driveConnected !== 'undefined' && _driveConnected === true) || (window.DocumentService && window.DocumentService.driveConnected === true);
   const homeBanner = document.getElementById('drive-connect-banner-home');
-  if (homeBanner) {
-    homeBanner.style.display = driveConnected ? 'none' : 'flex';
-  }
-  // Mirror the docs-state drive-status-badge into the home-state badge
-  const docsBadge = document.getElementById('drive-status-badge');
-  const homeBadge = document.getElementById('drive-status-badge-home');
-  if (docsBadge && homeBadge) {
-    homeBadge.innerHTML = docsBadge.innerHTML;
-  }
+  if (homeBanner) homeBanner.style.display = driveConnected ? 'none' : 'flex';
 
   // Sort newest first
   const sorted = [..._flCurrentFiles].sort((a, b) => {
@@ -91,316 +353,230 @@ function renderFileGrid(files) {
 
   const categorized = _categorizeFiles(sorted);
 
-  // Build 2-column category card grid
-  let html = '';
-  const catKeys = Object.keys(FL_CATS);
-
-  for (const cat of catKeys) {
-    const catFiles = categorized[cat] || [];
-    if (catFiles.length === 0 && cat === 'other') continue; // hide empty "Other"
-    html += _buildCategoryCard(cat, catFiles);
+  // Render Screen 1: Microsoft Start 2x2 Category Overview in #ms-category-grid (Documents view)
+  const docsGrid = document.getElementById('ms-category-grid');
+  if (docsGrid) {
+    docsGrid.innerHTML = _buildStartGridHtml(categorized, false);
   }
 
-  if (!html) {
-    html = `<div class="fl-cat-empty" style="grid-column:1/-1;">
-      <div style="font-size:2rem;margin-bottom:0.5rem;">📂</div>
-      <div style="font-weight:600;color:var(--fl-text-md);">No documents yet</div>
-      <div style="font-size:0.78rem;margin-top:0.25rem;">Upload your first document to get started</div>
-    </div>`;
+  // Also render into Suite Overview's #ws-file-category-grid
+  const overviewGrid = document.getElementById('ws-file-category-grid');
+  if (overviewGrid) {
+    overviewGrid.innerHTML = _buildStartGridHtml(categorized, true);
+  }
+
+  // Update Screen 2 if currently viewing an expanded category
+  if (_flCurrentExpandedCat) {
+    _renderExplorerCategoryView(_flCurrentExpandedCat, categorized[_flCurrentExpandedCat] || []);
+  }
+}
+
+/**
+ * Builds the Microsoft Start-style 2x2 grouped tiles grid (Reference 1)
+ */
+function _buildStartGridHtml(categorized, isSuiteOverview) {
+  const catKeys = ['pdf', 'docx', 'pptx', 'image'];
+  let html = '';
+
+  for (const catKey of catKeys) {
+    const def = FL_CATS[catKey];
+    const files = categorized[catKey] || [];
+    const count = files.length;
+    const previewFiles = files.slice(0, 4);
+
+    let slotsHtml = '';
+    for (let i = 0; i < 4; i++) {
+      if (i === 3 && count > 4) {
+        // Overflow pill
+        slotsHtml += `
+          <div class="ms-preview-slot" title="${count - 3} more ${def.label} documents">
+            <div class="ms-preview-overflow">+${count - 3}</div>
+          </div>`;
+      } else if (i < previewFiles.length) {
+        const file = previewFiles[i];
+        const uploader = _getUploaderName(file);
+        const displayName = getLocalFileName(file.id, file.fileName);
+        slotsHtml += `
+          <div class="ms-preview-slot" title="${_esc(displayName)}&#10;Uploaded by ${_esc(uploader)}">
+            <div class="ms-preview-icon-wrap">
+              ${_renderFileIcon(catKey, file, 'small')}
+            </div>
+          </div>`;
+      } else {
+        slotsHtml += `<div class="ms-preview-slot empty"></div>`;
+      }
+    }
+
+    const clickAction = isSuiteOverview
+      ? `openCategoryExplorer('${catKey}', true)`
+      : `openCategoryExplorer('${catKey}', false)`;
+
+    const emptyPlaceholder = count === 0
+      ? `<div class="ms-tile-empty-placeholder">
+           <span class="material-symbols-outlined" style="color:${def.color}">folder_open</span>
+           <span>No files</span>
+         </div>`
+      : `<div class="ms-tile-previews">${slotsHtml}</div>`;
+
+    html += `
+      <div class="ms-start-tile-wrapper" onclick="${clickAction}" role="button" tabindex="0"
+           aria-label="Open ${def.fullLabel} category, ${count} file${count === 1 ? '' : 's'}"
+           onkeydown="if(event.key==='Enter'||event.key===' '){${clickAction};event.preventDefault();}">
+        <div class="ms-start-tile">
+          ${emptyPlaceholder}
+        </div>
+        <div class="ms-tile-label-group">
+          <span class="ms-tile-title">${def.label}</span>
+          <span class="ms-tile-count">${count} file${count === 1 ? '' : 's'}</span>
+        </div>
+      </div>`;
+  }
+
+  return html;
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   EXPANSION & EXPLORER VIEW (SCREEN 2)
+   ═══════════════════════════════════════════════════════════════ */
+
+/**
+ * Opens the Windows File Explorer-style category browsing view.
+ * @param {string} catKey - 'pdf', 'docx', 'pptx', 'image'
+ * @param {boolean} fromOverview - whether called from Suite Overview
+ */
+function openCategoryExplorer(catKey, fromOverview) {
+  _flCurrentExpandedCat = catKey;
+
+  // If clicked from Suite Overview, switch to Documents view
+  if (fromOverview && typeof window.setWSState === 'function') {
+    window.setWSState('docs');
+  }
+
+  const def = FL_CATS[catKey] || FL_CATS.pdf;
+  const sorted = [..._flCurrentFiles].sort((a, b) => {
+    return new Date(b.uploadedAt || 0) - new Date(a.uploadedAt || 0);
+  });
+  const categorized = _categorizeFiles(sorted);
+  const files = categorized[catKey] || [];
+
+  _renderExplorerCategoryView(catKey, files);
+
+  // Switch screens
+  const screenOverview = document.getElementById('doc-screen-overview');
+  const screenExplorer = document.getElementById('doc-screen-explorer');
+  if (screenOverview) screenOverview.style.display = 'none';
+  if (screenExplorer) {
+    screenExplorer.style.display = 'block';
+    screenExplorer.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
+/**
+ * Renders the expanded category files in Windows File Explorer icon-grid layout (Reference 2).
+ */
+function _renderExplorerCategoryView(catKey, files) {
+  const def = FL_CATS[catKey] || FL_CATS.pdf;
+  const crumbCat = document.getElementById('win-crumb-category');
+  const countBadge = document.getElementById('win-category-count-badge');
+  const uploadBtnLabel = document.getElementById('win-upload-btn-label');
+  const grid = document.getElementById('win-explorer-grid');
+
+  if (crumbCat) crumbCat.textContent = def.label;
+  if (countBadge) countBadge.textContent = `${files.length} file${files.length === 1 ? '' : 's'}`;
+  if (uploadBtnLabel) uploadBtnLabel.textContent = `Upload ${def.label}`;
+
+  if (!grid) return;
+
+  if (files.length === 0) {
+    grid.innerHTML = `
+      <div class="win-explorer-empty">
+        <span class="material-symbols-outlined" style="color:${def.color};">folder_open</span>
+        <div class="win-explorer-empty-title">No ${def.label} documents yet</div>
+        <div class="win-explorer-empty-sub">Upload your first ${def.label} study material to this suite.</div>
+        <button type="button" onclick="handleDocumentUpload()" class="ms-quick-upload-btn">
+          <span class="material-symbols-outlined text-sm">upload</span>
+          <span>Upload ${def.label}</span>
+        </button>
+      </div>`;
+    return;
+  }
+
+  const isHostOrAdmin = _isHostOrAdmin();
+  const currentUid = (window.AppState && window.AppState.currentUser) ? window.AppState.currentUser.uid : null;
+
+  let html = '';
+  for (const file of files) {
+    const displayName = getLocalFileName(file.id, file.fileName);
+    const uploaderName = _getUploaderName(file);
+    const canDelete = isHostOrAdmin || (file.ownerUid && file.ownerUid === currentUid) || (file.uploaderUid && file.uploaderUid === currentUid);
+
+    html += `
+      <div class="win-file-item" data-file-id="${_esc(file.id)}"
+           onclick="_handleFileClick(event, '${_esc(file.id)}')"
+           ondblclick="_previewFile('${_esc(file.id)}')"
+           oncontextmenu="_showFileCtxMenu(event, '${_esc(file.id)}')"
+           role="button" tabindex="0"
+           title="${_esc(file.fileName || 'Untitled')}&#10;Uploaded by ${_esc(uploaderName)}"
+           onkeydown="if(event.key==='Enter'){_previewFile('${_esc(file.id)}');}">
+        <div class="win-file-icon-wrap">
+          ${_renderFileIcon(catKey, file, 'large')}
+        </div>
+        <div class="win-file-name" title="${_esc(file.fileName || 'Untitled')}">
+          ${_esc(displayName)}
+        </div>
+        <div class="win-file-uploader" title="Uploaded by ${_esc(uploaderName)}">
+          Uploaded by <strong>${_esc(uploaderName)}</strong>
+        </div>
+        <div class="win-file-actions">
+          <button type="button" class="win-act-btn" onclick="event.stopPropagation();_previewFile('${_esc(file.id)}');" title="Preview document">
+            <span class="material-symbols-outlined">visibility</span>
+          </button>
+          ${file.driveDownloadLink ? `
+            <a class="win-act-btn" href="${_esc(file.driveDownloadLink)}" target="_blank" download onclick="event.stopPropagation();" title="Download">
+              <span class="material-symbols-outlined">download</span>
+            </a>` : ''}
+          ${canDelete ? `
+            <button type="button" class="win-act-btn win-act-danger" onclick="event.stopPropagation();_deleteFile('${_esc(file.id)}');" title="Delete">
+              <span class="material-symbols-outlined">delete</span>
+            </button>` : ''}
+        </div>
+      </div>`;
   }
 
   grid.innerHTML = html;
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   CATEGORIZATION
-   ═══════════════════════════════════════════════════════════════ */
-
-function _categorizeFiles(files) {
-  const result = { pdf: [], docx: [], pptx: [], image: [], other: [] };
-
-  for (const file of files) {
-    const ext = _getExt(file.fileName || '');
-    let placed = false;
-    for (const [cat, def] of Object.entries(FL_CATS)) {
-      if (def.ext.includes(ext)) {
-        result[cat].push(file);
-        placed = true;
-        break;
-      }
-    }
-    if (!placed) result.other.push(file);
-  }
-
-  return result;
-}
-
-function _getExt(fileName) {
-  const parts = fileName.toLowerCase().split('.');
-  return parts.length > 1 ? parts[parts.length - 1] : '';
-}
-
-/* ═══════════════════════════════════════════════════════════════
-   CATEGORY CARD (collapsed 2×2 preview)
-   ═══════════════════════════════════════════════════════════════ */
-
-function _buildCategoryCard(cat, files) {
-  const def = FL_CATS[cat];
-  const count = files.length;
-
-  // Preview: up to 3 newest files + overflow slot
-  const previewFiles = files.slice(0, 3);
-  let previewSlots = '';
-
-  for (let i = 0; i < 4; i++) {
-    if (i < previewFiles.length) {
-      const f = previewFiles[i];
-      const displayName = getLocalFileName(f.id, f.fileName);
-      previewSlots += `
-        <div class="fl-cat-preview-slot">
-          ${_renderFileIconSmall(cat)}
-          <span class="fl-cat-preview-slot-name" title="${_esc(displayName)}">${_esc(_truncate(displayName, 16))}</span>
-        </div>`;
-    } else if (i === 3 && count > 3) {
-      // Overflow slot
-      previewSlots += `
-        <div class="fl-cat-preview-slot" style="background:var(--fl-border);justify-content:center;font-size:0.72rem;font-weight:700;color:var(--fl-text-lo);">
-          +${count - 3} more
-        </div>`;
-    } else {
-      previewSlots += `<div class="fl-cat-preview-slot" style="background:transparent;border-color:transparent;"></div>`;
-    }
-  }
-
-  return `
-    <div class="fl-cat-card" onclick="openCategoryModal('${cat}')" role="button" tabindex="0"
-         onkeydown="if(event.key==='Enter')openCategoryModal('${cat}')">
-      <div class="fl-cat-card-header">
-        <div class="fl-cat-card-title">
-          <span>${def.icon}</span>
-          <span>${def.label}</span>
-        </div>
-        <span class="fl-cat-card-count">${count} file${count !== 1 ? 's' : ''}</span>
-      </div>
-      <div class="fl-cat-preview-grid">${previewSlots}</div>
-    </div>`;
-}
-
-/* ═══════════════════════════════════════════════════════════════
-   CATEGORY MODAL (expanded file list)
-   ═══════════════════════════════════════════════════════════════ */
-
-function openCategoryModal(cat) {
-  _flCurrentModalCat = cat;
-  const def = FL_CATS[cat];
-  const sorted = [..._flCurrentFiles].sort((a, b) =>
-    new Date(b.uploadedAt || 0) - new Date(a.uploadedAt || 0)
-  );
-  const catFiles = _categorizeFiles(sorted)[cat] || [];
-
-  const modal = document.getElementById('fl-cat-modal');
-  const backdrop = document.getElementById('fl-cat-modal-backdrop');
-  const title = document.getElementById('fl-cat-modal-title');
-  const body = document.getElementById('fl-cat-modal-body');
-
-  if (!modal || !backdrop) return;
-
-  title.innerHTML = `<span>${def.icon}</span> ${def.label} <span style="font-size:0.8rem;font-weight:500;color:var(--fl-text-muted);">(${catFiles.length})</span>`;
-
-  body.innerHTML = _buildModalFileList(catFiles, cat);
-
-  backdrop.classList.add('open');
-  document.body.style.overflow = 'hidden';
-
-  // Attach right-click context menus
-  _attachFileRowContextMenus(body);
-}
-
-function closeCategoryModal() {
-  const backdrop = document.getElementById('fl-cat-modal-backdrop');
-  if (backdrop) backdrop.classList.remove('open');
-  document.body.style.overflow = '';
-  _flCurrentModalCat = null;
-}
-
-function _buildModalFileList(files, cat) {
-  if (files.length === 0) {
-    return `<div class="fl-cat-empty">
-      <div style="font-size:2rem;margin-bottom:0.5rem;">${FL_CATS[cat].icon}</div>
-      <div>No ${FL_CATS[cat].label.toLowerCase()} uploaded yet</div>
-    </div>`;
-  }
-
-  // Split: recent (≤6) and older
-  const RECENT_LIMIT = 6;
-  const recent = files.slice(0, RECENT_LIMIT);
-  const older  = files.slice(RECENT_LIMIT);
-
-  let html = '<div id="fl-file-list">';
-
-  for (const f of recent) {
-    html += _buildFileRow(f, cat);
-  }
-
-  if (older.length > 0) {
-    html += `
-      <button class="fl-archive-toggle" id="fl-archive-toggle" onclick="_toggleOlderFiles()">
-        <span id="fl-archive-chevron">▶</span> Older files (${older.length})
-      </button>
-      <div id="fl-older-files" style="display:none;">
-        ${older.map(f => _buildFileRow(f, cat)).join('')}
-      </div>`;
-  }
-
-  html += '</div>';
-  return html;
-}
-
-function _buildFileRow(f, cat) {
-  const displayName = getLocalFileName(f.id, f.fileName);
-  const uploadedAt  = f.uploadedAt ? new Date(f.uploadedAt).toLocaleDateString() : '';
-  const uploaderUid = f.uploaderUid || f.ownerUid;
-  const currentUser = AppState.currentUser;
-  const suiteMembers = AppState.currentSuite && Array.isArray(AppState.currentSuite.members) ? AppState.currentSuite.members : [];
-  const suiteUploader = suiteMembers.find(member => member.uid === uploaderUid || member.id === uploaderUid);
-  const storedUploaderName = f.uploadedByName || f.uploaderName || f.ownerName;
-  const uploaderName = (storedUploaderName && !['Unknown', 'Unknown uploader', 'Someone'].includes(storedUploaderName))
-    ? storedUploaderName
-    : (uploaderUid && currentUser && currentUser.uid === uploaderUid
-        ? (currentUser.name || currentUser.displayName || currentUser.username || 'You')
-        : ((suiteUploader && (suiteUploader.name || suiteUploader.displayName || suiteUploader.username)) || storedUploaderName || 'Unknown uploader'));
-  const fileSize    = f.fileSize ? _formatBytes(f.fileSize) : '';
-  const isHostOrAdmin = _isHostOrAdmin();
-
-  return `
-    <div class="fl-file-row" data-file-id="${_esc(f.id)}" data-drive-file-id="${_esc(f.driveFileId || '')}" 
-         oncontextmenu="_showFileCtxMenu(event, '${_esc(f.id)}')">
-      ${_renderFileIconFull(cat)}
-      <div class="fl-file-row-info">
-        <div class="fl-file-row-name" title="${_esc(f.fileName)}">${_esc(displayName)}</div>
-        <div class="fl-file-row-meta"><span>Uploaded by <strong style="font-weight:700;color:var(--fl-text-hi,#0f172a);">${_esc(uploaderName)}</strong></span>${uploadedAt ? ' · ' + uploadedAt : ''}${fileSize ? ' · ' + fileSize : ''}</div>
-      </div>
-      <div class="fl-file-row-actions">
-        ${f.driveEmbedUrl || f.driveWebViewLink ? `
-          <button class="fl-btn fl-btn-outline fl-btn-sm" title="Preview"
-            onclick="_previewFile('${_esc(f.id)}')" style="font-size:0.72rem;">👁 Preview</button>` : ''}
-        ${f.driveDownloadLink ? `
-          <a class="fl-btn fl-btn-outline fl-btn-sm" href="${_esc(f.driveDownloadLink)}" target="_blank" 
-            download title="Download" style="font-size:0.72rem;text-decoration:none;">⬇ Download</a>` : ''}
-        ${isHostOrAdmin ? `
-          <button class="fl-btn fl-btn-danger fl-btn-sm" title="Delete"
-            onclick="_deleteFile('${_esc(f.id)}')" style="font-size:0.72rem;">🗑 Delete</button>` : ''}
-      </div>
-    </div>`;
-}
-
-function _toggleOlderFiles() {
-  const older = document.getElementById('fl-older-files');
-  const chevron = document.getElementById('fl-archive-chevron');
-  if (!older) return;
-  const open = older.style.display !== 'none';
-  older.style.display = open ? 'none' : 'block';
-  if (chevron) chevron.textContent = open ? '▶' : '▼';
-}
-
-/* ═══════════════════════════════════════════════════════════════
-   CONTEXT MENU (right-click on file row)
-   ═══════════════════════════════════════════════════════════════ */
-
-let _flCtxMenu = null;
-
-function _attachFileRowContextMenus(container) {
-  // Context menus are attached via inline oncontextmenu handlers in HTML
-  // Close context menu on outside click
-  document.addEventListener('click', _closeFileCtxMenu, { once: false });
-}
-
-function _showFileCtxMenu(event, fileId) {
-  event.preventDefault();
+/**
+ * Collapses the expanded File Explorer view and returns to the 4 Microsoft Start category tiles.
+ */
+function closeCategoryExplorer() {
+  _flCurrentExpandedCat = null;
+  const screenOverview = document.getElementById('doc-screen-overview');
+  const screenExplorer = document.getElementById('doc-screen-explorer');
+  if (screenExplorer) screenExplorer.style.display = 'none';
+  if (screenOverview) screenOverview.style.display = 'block';
   _closeFileCtxMenu();
-
-  const file = _flCurrentFiles.find(f => f.id === fileId);
-  if (!file) return;
-
-  const isHostOrAdmin = _isHostOrAdmin();
-  const cat = _flCurrentModalCat;
-
-  const menu = document.createElement('div');
-  menu.id = 'fl-file-ctx-menu';
-  menu.className = 'context-menu';
-  menu.style.cssText = `
-    position: fixed;
-    top: ${event.clientY}px;
-    left: ${event.clientX}px;
-    z-index: 2000;
-  `;
-
-  const items = [];
-
-  if (file.driveEmbedUrl || file.driveWebViewLink) {
-    items.push({ label: '👁️  Preview', action: () => _previewFile(fileId) });
-  }
-  if (file.driveDownloadLink) {
-    items.push({ label: '⬇️  Download', action: () => window.open(file.driveDownloadLink, '_blank') });
-  }
-
-  // Rename — available to host/admin always; members only if they're the file owner
-  const canRename = isHostOrAdmin || (file.ownerUid === AppState.currentUser?.uid);
-  if (canRename) {
-    items.push({ label: '✏️  Rename', action: () => _promptRename(fileId) });
-  }
-
-  if (items.length > 0) {
-    items.push({ sep: true });
-  }
-
-  if (isHostOrAdmin) {
-    items.push({ label: '🗑️  Delete', action: () => _deleteFile(fileId), danger: true });
-  }
-
-  menu.innerHTML = items.map(item => {
-    if (item.sep) return '<div class="ctx-item-fl-sep"></div>';
-    return `<button class="ctx-item-fl${item.danger ? ' danger' : ''}">${item.label}</button>`;
-  }).join('');
-
-  // Bind click actions
-  const btns = menu.querySelectorAll('button.ctx-item-fl');
-  const actionItems = items.filter(i => !i.sep);
-  btns.forEach((btn, i) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      _closeFileCtxMenu();
-      actionItems[i].action();
-    });
-  });
-
-  document.body.appendChild(menu);
-  _flCtxMenu = menu;
-
-  // Ensure the menu doesn't go off-screen
-  requestAnimationFrame(() => {
-    const rect = menu.getBoundingClientRect();
-    if (rect.right > window.innerWidth) menu.style.left = (event.clientX - rect.width) + 'px';
-    if (rect.bottom > window.innerHeight) menu.style.top = (event.clientY - rect.height) + 'px';
-  });
 }
 
-function _closeFileCtxMenu() {
-  if (_flCtxMenu) {
-    _flCtxMenu.remove();
-    _flCtxMenu = null;
-  }
+function _handleFileClick(event, fileId) {
+  // Deselect other items
+  document.querySelectorAll('.win-file-item.selected').forEach(el => el.classList.remove('selected'));
+  const current = event.currentTarget;
+  if (current) current.classList.add('selected');
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   FILE ACTIONS
+   FILE ACTIONS & CONTEXT MENU
    ═══════════════════════════════════════════════════════════════ */
 
 function _previewFile(fileId) {
   const file = _flCurrentFiles.find(f => f.id === fileId);
   if (!file) return;
-  // Delegate to existing document-service.js viewer function (opens separate tab)
-  if (typeof openDriveFileViewer === 'function') {
+
+  // Use DocumentRenderer overlay or fallback viewer
+  if (typeof DocumentRenderer !== 'undefined' && typeof DocumentRenderer.renderDocumentOverlay === 'function') {
+    DocumentRenderer.renderDocumentOverlay(file);
+  } else if (typeof openDriveFileViewer === 'function') {
     openDriveFileViewer(file);
   } else if (file.driveWebViewLink) {
     window.open(file.driveWebViewLink, '_blank');
@@ -410,23 +586,28 @@ function _previewFile(fileId) {
 function _deleteFile(fileId) {
   const file = _flCurrentFiles.find(f => f.id === fileId);
   if (!file) return;
-  if (!confirm(`Delete "${getLocalFileName(fileId, file.fileName)}"? This cannot be undone.`)) return;
+  const name = getLocalFileName(fileId, file.fileName);
+  if (!confirm(`Delete "${name}"? This cannot be undone.`)) return;
 
-  // Delegate to existing document-service.js delete function
-  if (typeof deleteDriveFile === 'function') {
-    deleteDriveFile(fileId, _flCurrentSuiteId);
+  const suiteId = _flCurrentSuiteId;
+  if (typeof window.deleteDriveFile === 'function') {
+    window.deleteDriveFile(fileId, suiteId);
   } else {
-    // Fallback: call API directly
-    const uid = AppState.currentUser && AppState.currentUser.uid;
-    API.deleteDriveFile(fileId, _flCurrentSuiteId)
-      .then(res => {
-        if (res.success) {
-          showToast('main-toast', 'File deleted', 'success');
-        } else {
-          showToast('main-toast', res.error || 'Delete failed', 'error');
-        }
-      })
-      .catch(err => showToast('main-toast', 'Delete failed: ' + err.message, 'error'));
+    fileGridFetch(`/api/drive/files/${fileId}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ suiteId }),
+      headers: { 'Content-Type': 'application/json' },
+    }).then(res => {
+      if (res && res.success) {
+        if (typeof showToast === 'function') showToast('main-toast', 'File deleted', 'success');
+        _flCurrentFiles = _flCurrentFiles.filter(f => f.id !== fileId);
+        renderFileGrid(_flCurrentFiles);
+      } else {
+        if (typeof showToast === 'function') showToast('main-toast', (res && res.error) || 'Delete failed', 'error');
+      }
+    }).catch(err => {
+      if (typeof showToast === 'function') showToast('main-toast', 'Delete failed: ' + err.message, 'error');
+    });
   }
 }
 
@@ -439,56 +620,114 @@ function _promptRename(fileId) {
   if (!newName || newName.trim() === '' || newName.trim() === current) return;
 
   const trimmed = newName.trim();
-
-  // Preserve extension if user accidentally removed it
   const origExt = _getExt(file.fileName);
-  const newExt  = _getExt(trimmed);
+  const newExt = _getExt(trimmed);
   const finalName = (origExt && !newExt) ? `${trimmed}.${origExt}` : trimmed;
 
   renameDriveFileById(fileId, finalName);
 }
 
-/**
- * Calls PATCH /api/drive/files/:fileId (Option A backend rename)
- */
+function _showFileCtxMenu(event, fileId) {
+  event.preventDefault();
+  event.stopPropagation();
+  _closeFileCtxMenu();
+
+  const file = _flCurrentFiles.find(f => f.id === fileId);
+  if (!file) return;
+
+  const isHostOrAdmin = _isHostOrAdmin();
+  const currentUid = (window.AppState && window.AppState.currentUser) ? window.AppState.currentUser.uid : null;
+  const canDelete = isHostOrAdmin || (file.ownerUid && file.ownerUid === currentUid) || (file.uploaderUid && file.uploaderUid === currentUid);
+  const canRename = isHostOrAdmin || (file.ownerUid && file.ownerUid === currentUid) || (file.uploaderUid && file.uploaderUid === currentUid);
+
+  const menu = document.createElement('div');
+  menu.id = 'win-file-ctx-menu';
+  menu.className = 'win-ctx-menu';
+  menu.style.cssText = `
+    position: fixed;
+    top: ${event.clientY}px;
+    left: ${event.clientX}px;
+    z-index: 2500;
+  `;
+
+  const items = [];
+  if (file.driveEmbedUrl || file.driveWebViewLink) {
+    items.push({ label: '👁️  Preview', action: () => _previewFile(fileId) });
+  }
+  if (file.driveDownloadLink) {
+    items.push({ label: '⬇️  Download', action: () => window.open(file.driveDownloadLink, '_blank') });
+  }
+  if (canRename) {
+    items.push({ label: '✏️  Rename', action: () => _promptRename(fileId) });
+  }
+  if (items.length > 0 && canDelete) {
+    items.push({ sep: true });
+  }
+  if (canDelete) {
+    items.push({ label: '🗑️  Delete', action: () => _deleteFile(fileId), danger: true });
+  }
+
+  menu.innerHTML = items.map(item => {
+    if (item.sep) return '<div class="win-ctx-sep"></div>';
+    return `<button type="button" class="win-ctx-item${item.danger ? ' danger' : ''}">${item.label}</button>`;
+  }).join('');
+
+  const btns = menu.querySelectorAll('button.win-ctx-item');
+  const actionItems = items.filter(i => !i.sep);
+  btns.forEach((btn, i) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      _closeFileCtxMenu();
+      actionItems[i].action();
+    });
+  });
+
+  document.body.appendChild(menu);
+  _flCtxMenu = menu;
+
+  // Viewport bounds detection
+  requestAnimationFrame(() => {
+    const rect = menu.getBoundingClientRect();
+    if (rect.right > window.innerWidth) menu.style.left = `${Math.max(10, window.innerWidth - rect.width - 10)}px`;
+    if (rect.bottom > window.innerHeight) menu.style.top = `${Math.max(10, window.innerHeight - rect.height - 10)}px`;
+  });
+}
+
+function _closeFileCtxMenu() {
+  if (_flCtxMenu) {
+    _flCtxMenu.remove();
+    _flCtxMenu = null;
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   RENAME PERSISTENCE & LOCAL OVERRIDES
+   ═══════════════════════════════════════════════════════════════ */
+
 function renameDriveFileById(fileId, newName) {
   const file = _flCurrentFiles.find(f => f.id === fileId);
   if (!file) return;
 
-  // Optimistic local update
   setLocalFileName(fileId, newName);
-  // Re-render current modal if open
-  if (_flCurrentModalCat) {
-    openCategoryModal(_flCurrentModalCat);
-  } else {
-    renderFileGrid(_flCurrentFiles);
-  }
+  renderFileGrid(_flCurrentFiles);
 
-  // Call backend
-  const uid = AppState.currentUser && AppState.currentUser.uid;
   const suiteId = _flCurrentSuiteId;
-
   fileGridFetch(`/api/drive/files/${fileId}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: newName, suiteId }),
   }).then(res => {
-    if (res.success) {
-      // Backend persisted — clear local override (Firestore listener will update)
+    if (res && res.success) {
       delete _flRenames[fileId];
       _saveLocalRenames(suiteId);
-      showToast('main-toast', `Renamed to "${newName}"`, 'success');
+      if (typeof showToast === 'function') showToast('main-toast', `Renamed to "${newName}"`, 'success');
     } else {
-      showToast('main-toast', res.error || 'Rename failed', 'error');
+      if (typeof showToast === 'function') showToast('main-toast', (res && res.error) || 'Rename failed', 'error');
     }
   }).catch(err => {
-    showToast('main-toast', 'Rename failed: ' + err.message, 'error');
+    if (typeof showToast === 'function') showToast('main-toast', 'Rename failed: ' + err.message, 'error');
   });
 }
-
-/* ═══════════════════════════════════════════════════════════════
-   LOCAL RENAME OVERRIDE (localStorage fallback / optimistic)
-   ═══════════════════════════════════════════════════════════════ */
 
 function getLocalFileName(fileId, fallback) {
   return _flRenames[fileId] || fallback || 'Untitled';
@@ -513,130 +752,62 @@ function _saveLocalRenames(suiteId) {
   if (!suiteId) return;
   try {
     localStorage.setItem(`colearn_renames_${suiteId}`, JSON.stringify(_flRenames));
-  } catch (e) { /* storage full — ignore */ }
+  } catch (e) {}
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   FILE ICON RENDERERS
-   ═══════════════════════════════════════════════════════════════ */
-
-function _renderFileIconSmall(cat) {
-  const labels = { pdf: 'PDF', docx: 'DOC', pptx: 'PPT', image: 'IMG', other: 'FILE' };
-  return `<div class="fl-file-icon ${cat}" style="width:24px;height:30px;font-size:0.42rem;">${labels[cat] || 'FILE'}</div>`;
-}
-
-function _renderFileIconFull(cat) {
-  const labels = { pdf: 'PDF', docx: 'DOC', pptx: 'PPT', image: 'IMG', other: 'FILE' };
-  return `<div class="fl-file-icon ${cat}">${labels[cat] || 'FILE'}</div>`;
-}
-
-/* ═══════════════════════════════════════════════════════════════
-   DOM SETUP
-   ═══════════════════════════════════════════════════════════════ */
-
-function _ensureCategoryGridContainer() {
-  // The container is injected by index.html. This is a safety fallback.
-  if (!document.getElementById('ws-file-category-grid')) {
-    const inviteState = document.getElementById('ws-state-invite');
-    if (!inviteState) return;
-    const grid = document.createElement('div');
-    grid.id = 'ws-file-category-grid';
-    grid.className = 'fl-cat-grid';
-    // Insert at the top of ws-state-invite
-    inviteState.insertBefore(grid, inviteState.firstChild);
-  }
-}
-
-function _ensureModalDOM() {
-  if (document.getElementById('fl-cat-modal-backdrop')) return;
-
-  const backdrop = document.createElement('div');
-  backdrop.id = 'fl-cat-modal-backdrop';
-  backdrop.innerHTML = `
-    <div id="fl-cat-modal">
-      <div id="fl-cat-modal-header">
-        <div id="fl-cat-modal-title"></div>
-        <button id="fl-cat-modal-close" onclick="closeCategoryModal()" title="Close">✕</button>
-      </div>
-      <div id="fl-cat-modal-body"></div>
-    </div>`;
-
-  // Close on backdrop click (not modal click)
-  backdrop.addEventListener('click', e => {
-    if (e.target === backdrop) closeCategoryModal();
-  });
-
-  document.body.appendChild(backdrop);
-}
-
-/* ═══════════════════════════════════════════════════════════════
-   PERMISSION HELPERS
+   HELPERS & PERMISSIONS
    ═══════════════════════════════════════════════════════════════ */
 
 function _isHostOrAdmin() {
-  const role = AppState.wsRole || 'member';
+  const role = (window.AppState && window.AppState.wsRole) || 'member';
   return role === 'host' || role === 'admin';
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   UTILITY HELPERS
-   ═══════════════════════════════════════════════════════════════ */
-
 function _esc(str) {
-  return String(str || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
-function _truncate(str, maxLen) {
-  if (!str) return '';
-  return str.length > maxLen ? str.slice(0, maxLen - 1) + '…' : str;
-}
-
-function _formatBytes(bytes) {
-  if (!bytes) return '';
-  if (bytes < 1024) return bytes + ' B';
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-  return (bytes / 1024 / 1024).toFixed(1) + ' MB';
-}
-
-/**
- * Local fetch helper with auth headers.
- */
 function fileGridFetch(path, options = {}) {
   const headers = Object.assign({}, options.headers || {});
+  const state = window.AppState || {};
+  const uid = state.currentUser ? state.currentUser.uid : null;
+  const token = state.currentUser ? state.currentUser.token : null;
 
-  const uid = AppState.currentUser?.uid;
-  const token = AppState.currentUser?.token;
-
-  if (uid) headers["X-FS-UID"] = uid;
-  if (token) headers["Authorization"] = `Bearer ${token}`;
+  if (uid) headers['X-FS-UID'] = uid;
+  if (token) headers['Authorization'] = `Bearer ${token}`;
 
   const base = (window.CONFIG && window.CONFIG.API_BASE) || '';
-  if (window.CONFIG && window.CONFIG.IS_PRODUCTION && !base) {
-    return Promise.reject(new Error('Production backend URL is not configured.'));
-  }
-
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
   const credentialsMode = options.credentials || (window.CONFIG && window.CONFIG.IS_CROSS_ORIGIN ? 'include' : 'same-origin');
 
   return fetch(`${base}${cleanPath}`, {
     ...options,
     credentials: credentialsMode,
-    headers
+    headers,
   }).then(r => r.json());
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   EXPOSE TO WINDOW
+   EXPOSE TO WINDOW & BACKWARD COMPATIBILITY
    ═══════════════════════════════════════════════════════════════ */
 
-window.fileGridInit      = fileGridInit;
-window.renderFileGrid    = renderFileGrid;
-window.openCategoryModal = openCategoryModal;
-window.closeCategoryModal = closeCategoryModal;
-window.getLocalFileName  = getLocalFileName;
-window.setLocalFileName  = setLocalFileName;
-window.renameDriveFileById = renameDriveFileById;
-window._showFileCtxMenu  = _showFileCtxMenu;
-window._toggleOlderFiles = _toggleOlderFiles;
-window._previewFile      = _previewFile;
-window._deleteFile       = _deleteFile;
+window.fileGridInit          = fileGridInit;
+window.renderFileGrid        = renderFileGrid;
+window.openCategoryExplorer  = openCategoryExplorer;
+window.closeCategoryExplorer = closeCategoryExplorer;
+window.openCategoryModal     = openCategoryExplorer; // Alias for backward compatibility
+window.closeCategoryModal    = closeCategoryExplorer; // Alias for backward compatibility
+window.getLocalFileName      = getLocalFileName;
+window.setLocalFileName      = setLocalFileName;
+window.renameDriveFileById   = renameDriveFileById;
+window._previewFile          = _previewFile;
+window._deleteFile           = _deleteFile;
+window._showFileCtxMenu      = _showFileCtxMenu;
+window._closeFileCtxMenu     = _closeFileCtxMenu;
+window._handleFileClick      = _handleFileClick;

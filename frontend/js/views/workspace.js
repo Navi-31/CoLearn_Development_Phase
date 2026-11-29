@@ -259,6 +259,9 @@ function setWSState(state, silent) {
       if (typeof loadSuiteDriveFiles === 'function') {
         loadSuiteDriveFiles(suite.id);
       }
+      if (typeof fileGridInit === 'function') {
+        fileGridInit();
+      }
     }
     if (typeof _checkDriveStatus === 'function') {
       _checkDriveStatus();
