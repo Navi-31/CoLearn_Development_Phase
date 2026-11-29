@@ -74,15 +74,29 @@ async function generateInvite(req, res) {
     return res.status(500).json({ success: false, error: 'Server error.' });
   }
 
-  // Authorisation: Only Host or Admin can generate invites
+  // Authorisation: Only Host, Admin, or verified Suite Member can access/generate invites
   const isHost = suite.ownerUid === callerUid || suite.hostUid === callerUid;
   const adminUids = Array.isArray(suite.adminUids) ? suite.adminUids : [];
   const isAdmin = !isHost && adminUids.includes(callerUid);
-  if (!isHost && !isAdmin) {
-    return res.status(403).json({ success: false, error: 'Only the suite host or admins can generate invitations.' });
+  const memberUids = Array.isArray(suite.memberUids) ? suite.memberUids : [];
+  const isMember = isHost || isAdmin || memberUids.includes(callerUid);
+
+  if (!isMember) {
+    return res.status(403).json({ success: false, error: 'You must be a member of this suite to access invitations.' });
   }
 
-  const { inviteCode } = inviteStore.createInvite(suiteId, suite.name, suite.ownerUid);
+  const hostUid = suite.hostUid || suite.ownerUid;
+
+  // Non-admin members can access the existing active invite code if one exists
+  if (!isHost && !isAdmin) {
+    const existing = inviteStore.getActiveInvite(suiteId, hostUid);
+    if (existing) {
+      return res.json({ success: true, inviteCode: existing.inviteCode });
+    }
+    return res.status(403).json({ success: false, error: 'Only the suite host or admins can generate new invitations.' });
+  }
+
+  const { inviteCode } = inviteStore.getOrCreateInvite(suiteId, suite.name, hostUid);
 
   return res.json({ success: true, inviteCode });
 }

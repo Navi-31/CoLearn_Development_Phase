@@ -17,11 +17,28 @@ let _sseReconnectCount  = 0;    // How many times SSE has dropped and reconnecte
    ══════════════════════════════════════════════════════════════════ */
 
 /**
- * Called by the "+ Invite" button in the workspace sidebar.
- * Opens the modal and immediately generates/fetches the 5-digit code.
+ * Called by the "+ Invite" button or Floating Action Button in the workspace.
+ * Opens the modal and immediately displays or fetches the 5-digit code.
  */
 async function showInviteModal() {
   openModal('modal-ws-invite');
+
+  // Check if we already have an active invite code in memory
+  const cachedCode = _currentInviteCode || (typeof window !== 'undefined' && window._currentInviteCode);
+  if (cachedCode && String(cachedCode).trim().length === 5) {
+    _currentInviteCode = String(cachedCode).trim();
+    _setInviteModalState('ready', _currentInviteCode);
+    return;
+  }
+
+  // Also check existing DOM elements if rendered earlier
+  const codeTextEl = document.getElementById('invite-code-text');
+  if (codeTextEl && /^[0-9]{5}$/.test(codeTextEl.textContent.trim())) {
+    _currentInviteCode = codeTextEl.textContent.trim();
+    if (typeof window !== 'undefined') window._currentInviteCode = _currentInviteCode;
+    _setInviteModalState('ready', _currentInviteCode);
+    return;
+  }
 
   // Reset UI state
   _setInviteModalState('generating');
@@ -35,11 +52,14 @@ async function showInviteModal() {
     return;
   }
 
-  // Only the host or admins can generate invites
+  // Suite Host, Admins, or verified Members can retrieve/share the code
   const isHost = Boolean(suite.ownerUid === user.uid || suite.hostUid === user.uid);
   const adminUids = Array.isArray(suite.adminUids) ? suite.adminUids : [];
+  const memberUids = Array.isArray(suite.memberUids) ? suite.memberUids : [];
   const isAdmin = !isHost && adminUids.includes(user.uid);
-  if (!isHost && !isAdmin) {
+  const isMember = memberUids.includes(user.uid);
+
+  if (!isHost && !isAdmin && !isMember) {
     _setInviteModalState('not-host');
     return;
   }
@@ -48,12 +68,24 @@ async function showInviteModal() {
     const data = await API.generateInvite({ suiteId: suite.id, uid: user.uid });
     if (data && data.success && data.inviteCode) {
       _currentInviteCode = String(data.inviteCode);
+      if (typeof window !== 'undefined') window._currentInviteCode = _currentInviteCode;
       _setInviteModalState('ready', data.inviteCode);
     } else {
-      _setInviteModalState('error', null, (data && data.error) || 'Failed to generate invite code.');
+      // If code was not returned, fallback to cached DOM element if valid
+      if (_currentInviteCode && String(_currentInviteCode).trim().length === 5) {
+        _setInviteModalState('ready', _currentInviteCode);
+      } else {
+        _setInviteModalState('error', null, (data && data.error) || 'Failed to retrieve invite code.');
+      }
     }
   } catch (err) {
-    _setInviteModalState('error', null, 'Connection error. Please try again.');
+    // If network error but we have cached code, show it seamlessly
+    if (_currentInviteCode && String(_currentInviteCode).trim().length === 5) {
+      _setInviteModalState('ready', _currentInviteCode);
+    } else {
+      const msg = (err && err.message) ? err.message : 'Connection error. Please try again.';
+      _setInviteModalState('error', null, msg);
+    }
   }
 }
 

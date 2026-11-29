@@ -36,7 +36,9 @@ async function apiFetch(path, options = {}) {
   const uid = (typeof AppState !== 'undefined' && AppState.currentUser)
     ? AppState.currentUser.uid
     : '';
-  let token = (typeof AppState !== 'undefined' && AppState.token) ? AppState.token : '';
+  let token = (typeof AppState !== 'undefined' && AppState.token)
+    ? AppState.token
+    : ((typeof AppState !== 'undefined' && AppState.currentUser && AppState.currentUser.token) ? AppState.currentUser.token : '');
   if (!token && window.fsAuth && window.fsAuth.currentUser) {
     try {
       token = await window.fsAuth.currentUser.getIdToken();

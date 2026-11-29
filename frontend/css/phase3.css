@@ -138,30 +138,30 @@
    ════════════════════════════════════════════════════════════════ */
 
 .ms-doc-view {
-  --ms-bg: #1E1E1E;
-  --ms-surface: #262626;
-  --ms-tile: #303030;
-  --ms-tile-hover: #3A3A3A;
-  --ms-item-hover: rgba(255, 255, 255, 0.08);
-  --ms-item-border-hover: rgba(255, 255, 255, 0.16);
-  --ms-border: #414141;
-  --ms-divider: #454545;
-  --ms-text-primary: #F5F5F5;
-  --ms-text-secondary: #B3B3B3;
-  --ms-text-muted: #8A8A8A;
-  --ms-accent: #0078D4;
+  --ms-bg: #FFFFFF;
+  --ms-surface: #FFFFFF;
+  --ms-tile: #F8F9FA;
+  --ms-tile-hover: #EEF4FA;
+  --ms-item-hover: rgba(2, 71, 174, 0.06);
+  --ms-item-border-hover: rgba(2, 71, 174, 0.25);
+  --ms-border: #E1DFE2;
+  --ms-divider: #EAE7E7;
+  --ms-text-primary: #2C2C2C;
+  --ms-text-secondary: #587D90;
+  --ms-text-muted: #8E9099;
+  --ms-accent: #0247AE;
   --ms-pdf-red: #E53935;
   --ms-docx-blue: #185ABD;
   --ms-pptx-red: #D24726;
-  --ms-image-white: #F5F5F5;
+  --ms-image-white: #FFFFFF;
 
   background: var(--ms-bg);
   border: 1px solid var(--ms-border);
   border-radius: 14px;
-  padding: 1.5rem;
+  padding: 1.25rem 1.5rem;
   color: var(--ms-text-primary);
   font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 1px 4px rgba(45, 67, 88, 0.05);
   transition: all 0.2s ease;
 }
 
@@ -170,14 +170,14 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 1.5rem;
-  padding-bottom: 1rem;
+  margin-bottom: 1rem;
+  padding-bottom: 0.75rem;
   border-bottom: 1px solid var(--ms-divider);
   flex-wrap: wrap;
   gap: 0.75rem;
 }
 .ms-doc-view-heading {
-  font-size: 1.15rem;
+  font-size: 1.1rem;
   font-weight: 700;
   color: var(--ms-text-primary);
   display: flex;
@@ -186,16 +186,16 @@
   margin: 0;
 }
 .ms-doc-view-subheading {
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   color: var(--ms-text-secondary);
-  margin: 0.25rem 0 0 0;
+  margin: 0.2rem 0 0 0;
 }
 .ms-quick-upload-btn {
   background: var(--ms-accent);
   color: #FFFFFF;
   border: none;
   border-radius: 6px;
-  padding: 0.5rem 0.9rem;
+  padding: 0.45rem 0.85rem;
   font-size: 0.78rem;
   font-weight: 600;
   display: inline-flex;
@@ -205,22 +205,22 @@
   transition: background 0.15s ease, transform 0.1s ease;
 }
 .ms-quick-upload-btn:hover {
-  background: #106EBE;
+  background: #023685;
   transform: translateY(-1px);
 }
 
-/* Screen 1: Microsoft Start 2x2 Grid */
+/* Screen 1: Microsoft Start 2x2 Grid (Compact so all 4 fit on one screen) */
 .ms-start-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1.75rem 1.5rem;
-  max-width: 820px;
-  margin: 0.5rem auto 1rem;
+  gap: 0.75rem 1rem;
+  max-width: 720px;
+  margin: 0.25rem auto 0.75rem;
 }
 @media (max-width: 640px) {
   .ms-start-grid {
     grid-template-columns: 1fr;
-    gap: 1.25rem;
+    gap: 0.75rem;
   }
 }
 
@@ -239,33 +239,33 @@
 
 .ms-start-tile {
   width: 100%;
-  aspect-ratio: 1.08 / 1;
-  min-height: 170px;
-  max-height: 230px;
+  aspect-ratio: 1.25 / 1;
+  min-height: 110px;
+  max-height: 135px;
   background: var(--ms-tile);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 18px;
-  padding: 1.15rem;
+  border: 1px solid var(--ms-border);
+  border-radius: 14px;
+  padding: 0.65rem;
   display: flex;
   align-items: center;
   justify-content: center;
   position: relative;
   overflow: hidden;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  box-shadow: 0 1px 3px rgba(45, 67, 88, 0.05);
   transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), background 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
 }
 .ms-start-tile-wrapper:hover .ms-start-tile {
   background: var(--ms-tile-hover);
-  border-color: rgba(255, 255, 255, 0.18);
-  transform: translateY(-3px);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.3);
+  border-color: rgba(2, 71, 174, 0.3);
+  transform: translateY(-2px);
+  box-shadow: 0 6px 16px rgba(45, 67, 88, 0.1);
 }
 
 .ms-tile-previews {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   grid-template-rows: repeat(2, 1fr);
-  gap: 0.85rem;
+  gap: 0.5rem;
   width: 100%;
   height: 100%;
   align-items: center;
@@ -275,19 +275,21 @@
 .ms-preview-slot {
   width: 100%;
   height: 100%;
-  max-width: 80px;
-  max-height: 80px;
-  border-radius: 8px;
+  max-width: 48px;
+  max-height: 48px;
+  border-radius: 6px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   position: relative;
-  background: rgba(255, 255, 255, 0.03);
-  padding: 4px;
+  background: #FFFFFF;
+  border: 1px solid rgba(225, 223, 226, 0.6);
+  padding: 2px;
 }
 .ms-preview-slot.empty {
   background: transparent;
+  border-color: transparent;
 }
 .ms-preview-icon-wrap {
   display: flex;
@@ -297,15 +299,15 @@
   height: 100%;
 }
 .ms-preview-icon-wrap svg {
-  max-width: 44px;
-  max-height: 52px;
+  max-width: 32px;
+  max-height: 40px;
 }
 .ms-mini-thumb-wrap {
-  width: 44px;
-  height: 44px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: #111;
+  width: 34px;
+  height: 34px;
+  border-radius: 4px;
+  border: 1px solid var(--ms-border);
+  background: #F8F9FA;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -321,14 +323,14 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 8px;
-  color: var(--ms-text-primary);
-  font-size: 0.8rem;
+  background: rgba(2, 71, 174, 0.08);
+  border-radius: 6px;
+  color: var(--ms-accent);
+  font-size: 0.75rem;
   font-weight: 700;
   width: 100%;
   height: 100%;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(2, 71, 174, 0.15);
 }
 
 .ms-tile-empty-placeholder {
@@ -336,47 +338,48 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 0.4rem;
-  opacity: 0.45;
+  gap: 0.25rem;
+  opacity: 0.6;
 }
 .ms-tile-empty-placeholder .material-symbols-outlined {
-  font-size: 2.5rem;
+  font-size: 2rem;
 }
 .ms-tile-empty-placeholder span:last-child {
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   font-weight: 500;
+  color: var(--ms-text-secondary);
 }
 
 .ms-tile-label-group {
-  margin-top: 0.65rem;
+  margin-top: 0.45rem;
   text-align: center;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.15rem;
+  gap: 0.1rem;
 }
 .ms-tile-title {
-  font-size: 0.95rem;
+  font-size: 0.9rem;
   font-weight: 600;
   color: var(--ms-text-primary);
-  letter-spacing: 0.2px;
+  letter-spacing: 0.1px;
 }
 .ms-tile-count {
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   color: var(--ms-text-secondary);
   font-weight: 500;
 }
 
-/* Screen 2: Windows File Explorer View */
+/* Screen 2: Windows File Explorer View (Light Theme) */
 .win-explorer-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.65rem 0.85rem;
-  background: #232323;
+  padding: 0.6rem 0.85rem;
+  background: #F8F9FA;
   border: 1px solid var(--ms-border);
   border-radius: 8px;
-  margin-bottom: 1rem;
+  margin-bottom: 0.85rem;
   flex-wrap: wrap;
   gap: 0.75rem;
 }
@@ -387,8 +390,8 @@
   flex-wrap: wrap;
 }
 .win-explorer-back-btn {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #FFFFFF;
+  border: 1px solid var(--ms-border);
   color: var(--ms-text-primary);
   border-radius: 6px;
   padding: 0.35rem 0.65rem;
@@ -399,10 +402,12 @@
   gap: 0.35rem;
   cursor: pointer;
   transition: all 0.15s ease;
+  box-shadow: 0 1px 2px rgba(45, 67, 88, 0.04);
 }
 .win-explorer-back-btn:hover {
-  background: rgba(255, 255, 255, 0.16);
-  border-color: rgba(255, 255, 255, 0.24);
+  background: #F1F5F9;
+  border-color: #CBD5E1;
+  color: var(--ms-accent);
   transform: translateX(-2px);
 }
 .win-explorer-crumb {
@@ -427,8 +432,8 @@
   font-weight: 700;
 }
 .win-count-pill {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #EDF2F7;
+  border: 1px solid var(--ms-border);
   color: var(--ms-text-secondary);
   font-size: 0.7rem;
   font-weight: 600;
@@ -450,7 +455,7 @@
   transition: background 0.15s ease;
 }
 .win-upload-btn:hover {
-  background: #106EBE;
+  background: #023685;
 }
 
 /* Windows File Explorer Icon Grid */
@@ -459,10 +464,10 @@
   grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
   gap: 14px 12px;
   padding: 1.25rem;
-  background: #181818;
-  border: 1px solid #303030;
+  background: #FAFBFC;
+  border: 1px solid var(--ms-border);
   border-radius: 8px;
-  min-height: 380px;
+  min-height: 340px;
   align-content: start;
 }
 @media (max-width: 500px) {
@@ -480,18 +485,21 @@
   width: 100%;
   max-width: 110px;
   padding: 8px 6px 10px;
-  border-radius: 4px;
+  border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
   cursor: pointer;
   text-align: center;
   position: relative;
   user-select: none;
-  transition: background 0.1s ease, border-color 0.1s ease;
+  transition: background 0.1s ease, border-color 0.1s ease, box-shadow 0.1s ease;
 }
 .win-file-item:hover, .win-file-item.selected {
   background: var(--ms-item-hover);
   border-color: var(--ms-item-border-hover);
+}
+.win-file-item.selected {
+  box-shadow: 0 0 0 1px rgba(2, 71, 174, 0.2);
 }
 .win-file-item:focus-visible {
   outline: 2px solid var(--ms-accent);
@@ -510,7 +518,7 @@
 .win-icon-svg {
   width: 56px;
   height: 68px;
-  filter: drop-shadow(0 2px 4px rgba(0,0,0,0.4));
+  filter: drop-shadow(0 2px 4px rgba(45, 67, 88, 0.12));
   transition: transform 0.12s ease;
 }
 .win-file-item:hover .win-icon-svg {
@@ -520,14 +528,14 @@
 .win-img-thumb-frame {
   width: 56px;
   height: 56px;
-  border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  background: #0D0D0D;
+  border-radius: 6px;
+  border: 1px solid var(--ms-border);
+  background: #FFFFFF;
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 2px 6px rgba(45, 67, 88, 0.1);
 }
 .win-img-thumb {
   max-width: 100%;
@@ -570,9 +578,10 @@
   right: 4px;
   display: none;
   gap: 2px;
-  background: rgba(18, 18, 18, 0.85);
+  background: rgba(255, 255, 255, 0.95);
   backdrop-filter: blur(4px);
-  border: 1px solid rgba(255, 255, 255, 0.15);
+  border: 1px solid var(--ms-border);
+  box-shadow: 0 2px 8px rgba(45, 67, 88, 0.12);
   border-radius: 4px;
   padding: 1px;
   z-index: 5;
@@ -583,7 +592,7 @@
 .win-act-btn {
   background: transparent;
   border: none;
-  color: #E2E8F0;
+  color: var(--ms-text-secondary);
   width: 22px;
   height: 22px;
   border-radius: 3px;
@@ -598,12 +607,12 @@
   font-size: 0.85rem;
 }
 .win-act-btn:hover {
-  background: rgba(255, 255, 255, 0.2);
-  color: #FFFFFF;
+  background: rgba(2, 71, 174, 0.1);
+  color: var(--ms-accent);
 }
 .win-act-btn.win-act-danger:hover {
-  background: #BA1A1A;
-  color: #FFFFFF;
+  background: #FFEDEA;
+  color: #BA1A1A;
 }
 
 /* Empty State */
@@ -613,7 +622,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 4rem 1.5rem;
+  padding: 3.5rem 1.5rem;
   color: var(--ms-text-secondary);
   text-align: center;
 }
@@ -637,7 +646,7 @@
 
 /* Active Upload Queue Strip */
 .doc-upload-queue {
-  background: #252525;
+  background: #F8F9FA;
   border: 1px solid var(--ms-border);
   border-radius: 8px;
   padding: 0.75rem 1rem;
@@ -650,9 +659,9 @@
 /* Explorer Context Menu */
 .win-ctx-menu {
   position: fixed;
-  background: #262626;
-  border: 1px solid #454545;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  background: #FFFFFF;
+  border: 1px solid var(--ms-border);
+  box-shadow: 0 4px 20px rgba(45, 67, 88, 0.15);
   border-radius: 6px;
   z-index: 2500;
   min-width: 170px;
@@ -667,23 +676,99 @@
   text-align: left;
   padding: 6px 14px;
   font-size: 0.8rem;
-  color: #F0F0F0;
+  color: var(--ms-text-primary);
   cursor: pointer;
   display: flex;
   align-items: center;
   gap: 8px;
-  transition: background 0.1s ease;
+  transition: background 0.1s ease, color 0.1s ease;
 }
 .win-ctx-item:hover {
-  background: #0078D4;
-  color: #FFFFFF;
+  background: #EDF2F7;
+  color: var(--ms-accent);
 }
 .win-ctx-item.danger:hover {
-  background: #BA1A1A;
-  color: #FFFFFF;
+  background: #FFEDEA;
+  color: #BA1A1A;
 }
 .win-ctx-sep {
   height: 1px;
-  background: #3A3A3A;
+  background: var(--ms-divider);
   margin: 4px 0;
+}
+
+/* Screen Transitions (Natural & Fluid) */
+.doc-view-screen {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1), transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.doc-screen-entering {
+  animation: docScreenEnter 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes docScreenEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .doc-view-screen,
+  .doc-screen-entering,
+  .ms-start-tile,
+  .win-file-item,
+  .win-explorer-back-btn {
+    transition: none !important;
+    animation: none !important;
+    transform: none !important;
+  }
+}
+
+/* Floating Action Button (Invite Peers) */
+.floating-invite-btn {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  z-index: 900;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  background: var(--primary, #0247AE);
+  color: #FFFFFF;
+  border: none;
+  border-radius: 9999px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  box-shadow: 0 4px 16px rgba(2, 71, 174, 0.32), 0 2px 6px rgba(0, 0, 0, 0.08);
+  cursor: pointer;
+  user-select: none;
+  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.16s ease, background-color 0.16s ease;
+}
+.floating-invite-btn:hover {
+  background: #023685;
+  transform: translateY(-2px);
+  box-shadow: 0 6px 20px rgba(2, 71, 174, 0.42), 0 3px 8px rgba(0, 0, 0, 0.12);
+}
+.floating-invite-btn:active {
+  transform: translateY(0);
+  box-shadow: 0 2px 8px rgba(2, 71, 174, 0.3);
+}
+.floating-invite-btn .material-symbols-outlined {
+  font-size: 1.25rem;
+}
+@media (max-width: 640px) {
+  .floating-invite-btn {
+    bottom: 72px; /* Avoid overlapping mobile taskbar */
+    right: 16px;
+    padding: 8px 14px;
+    font-size: 0.78rem;
+  }
 }

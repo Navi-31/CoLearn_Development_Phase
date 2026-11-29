@@ -112,6 +112,33 @@ function getByToken(token) {
 }
 
 /**
+ * Returns an existing active invite for a suite+host pair, or null.
+ */
+function getActiveInvite(suiteId, hostUid) {
+  const hostTokens = byHost.get(hostUid);
+  if (hostTokens) {
+    for (const tok of hostTokens) {
+      const rec = byToken.get(tok);
+      if (rec && rec.isActive && rec.suiteId === suiteId) {
+        return rec;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Returns the existing active invite or generates a new one.
+ */
+function getOrCreateInvite(suiteId, suiteName, hostUid) {
+  const existing = getActiveInvite(suiteId, hostUid);
+  if (existing) {
+    return { inviteCode: existing.inviteCode, inviteToken: existing.inviteToken };
+  }
+  return createInvite(suiteId, suiteName, hostUid);
+}
+
+/**
  * Invalidate ALL active invites created by a host.
  * Called when the host disconnects / logs out / leaves a suite.
  */
@@ -173,6 +200,8 @@ function broadcastToSuite(suiteId, payload) {
 
 module.exports = {
   createInvite,
+  getOrCreateInvite,
+  getActiveInvite,
   getByCode,
   getByToken,
   invalidateHostInvites,

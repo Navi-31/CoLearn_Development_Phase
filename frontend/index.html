@@ -976,13 +976,13 @@
           <div id="join-request-container" style="display:none;" class="p-4 bg-amber-50 border border-amber-200 rounded-xl"></div>
 
           <!-- File Category Grid (#ws-file-category-grid) -->
-          <div class="bg-[#1E1E1E] border border-[#414141] rounded-xl p-6 shadow-[0_4px_20px_rgba(0,0,0,0.25)]">
+          <div class="bg-white border border-[#E1DFE2] rounded-xl p-6 shadow-[0_1px_4px_rgba(45,67,88,0.04)]">
             <div class="flex items-center justify-between mb-4">
-              <h3 class="text-sm font-bold text-[#F5F5F5] flex items-center gap-2">
-                <span class="material-symbols-outlined text-[#0078D4]">folder_open</span>
+              <h3 class="text-sm font-bold text-[#2C2C2C] flex items-center gap-2">
+                <span class="material-symbols-outlined text-[#0247AE]">folder_open</span>
                 <span>Document Categories</span>
               </h3>
-              <button type="button" onclick="setWSState('docs')" class="text-xs font-semibold text-[#0078D4] hover:underline cursor-pointer">
+              <button type="button" onclick="setWSState('docs')" class="text-xs font-semibold text-[#0247AE] hover:underline cursor-pointer">
                 View All in Documents →
               </button>
             </div>
@@ -991,19 +991,9 @@
             </div>
           </div>
 
-          <!-- Invite Code Distribution Strip -->
-          <div class="bg-white border border-[#E1DFE2] rounded-xl p-5 shadow-[0_1px_4px_rgba(45,67,88,0.04)]">
-            <h4 class="text-xs font-bold uppercase tracking-wider text-[#587D90] mb-2">5-Digit Suite Invite Code</h4>
-            <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-              <div id="invite-code-text" class="flex-1 bg-[#F6F3F2] border border-[#E1DFE2] rounded px-3 py-2 text-sm font-mono font-bold tracking-widest text-[#2C2C2C] select-all truncate">
-                Generating invite code...
-              </div>
-              <div id="invite-link-text" style="display:none;"></div>
-              <button type="button" onclick="copyInviteCode()" class="btn-primary-stitch text-xs px-4 py-2 rounded shrink-0 cursor-pointer">
-                Copy Code
-              </button>
-            </div>
-          </div>
+          <!-- Hidden elements for backward compatibility with scripts querying invite code -->
+          <div id="invite-code-text" style="display:none;"></div>
+          <div id="invite-link-text" style="display:none;"></div>
         </div>
 
         <!-- ═════════════════════════════════════════════════════════════ -->
@@ -1204,15 +1194,15 @@
           </div>
 
           <!-- Google Drive Connect Card -->
-          <div class="bg-white border border-[#E1DFE2] rounded-xl p-6 shadow-[0_2px_8px_rgba(45,67,88,0.06)] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-            <div class="flex items-center gap-4">
-              <div class="w-12 h-12 rounded-lg bg-[#EBF8FF] text-[#0247AE] flex items-center justify-center shrink-0">
-                <span class="material-symbols-outlined text-2xl">add_to_drive</span>
+          <div class="bg-white border border-[#E1DFE2] rounded-xl p-4 shadow-[0_1px_4px_rgba(45,67,88,0.04)] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <div class="w-10 h-10 rounded-lg bg-[#EBF8FF] text-[#0247AE] flex items-center justify-center shrink-0">
+                <span class="material-symbols-outlined text-xl">add_to_drive</span>
               </div>
               <div>
                 <div class="flex items-center gap-2">
-                  <h3 class="text-lg font-bold text-[#2C2C2C]">Google Drive Integration</h3>
-                  <span id="drive-status-badge" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#F6F3F2] text-[#587D90] border border-[#E1DFE2]">
+                  <h3 class="text-base font-bold text-[#2C2C2C]">Google Drive Integration</h3>
+                  <span id="drive-status-badge" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#F6F3F2] text-[#587D90] border border-[#E1DFE2]">
                     <span class="w-1.5 h-1.5 rounded-full bg-[#8E9099]"></span>
                     <span>Checking status...</span>
                   </span>
@@ -1223,16 +1213,16 @@
               </div>
             </div>
 
-            <div class="flex items-center gap-2">
-              <button type="button" id="btn-connect-drive" onclick="connectGoogleDrive()" class="btn-primary-stitch text-xs py-2 px-3 rounded cursor-pointer inline-flex items-center gap-1.5">
+            <div class="flex items-center gap-2 shrink-0">
+              <button type="button" id="btn-connect-drive" onclick="connectGoogleDrive()" class="btn-primary-stitch text-xs py-1.5 px-3 rounded cursor-pointer inline-flex items-center gap-1.5">
                 <span class="material-symbols-outlined text-sm">link</span>
                 <span>Connect Google Drive</span>
               </button>
-              <button type="button" id="btn-disconnect-drive" onclick="disconnectGoogleDrive()" class="btn-secondary-stitch text-xs py-2 px-3 rounded cursor-pointer text-[#BA1A1A] hover:bg-[#FFEDEA] border border-[#BA1A1A]/30 transition-colors inline-flex items-center gap-1.5" style="display:none;">
+              <button type="button" id="btn-disconnect-drive" onclick="disconnectGoogleDrive()" class="btn-secondary-stitch text-xs py-1.5 px-3 rounded cursor-pointer text-[#BA1A1A] hover:bg-[#FFEDEA] border border-[#BA1A1A]/30 transition-colors inline-flex items-center gap-1.5" style="display:none;">
                 <span class="material-symbols-outlined text-sm text-[#BA1A1A]">link_off</span>
                 <span>Disconnect Drive</span>
               </button>
-              <button type="button" id="btn-upload-document" onclick="handleDocumentUpload()" class="btn-secondary-stitch text-xs py-2 px-3 rounded cursor-pointer inline-flex items-center gap-1.5">
+              <button type="button" id="btn-upload-document" onclick="handleDocumentUpload()" class="btn-secondary-stitch text-xs py-1.5 px-3 rounded cursor-pointer inline-flex items-center gap-1.5">
                 <span class="material-symbols-outlined text-sm">upload</span>
                 <span>Upload File</span>
               </button>
@@ -1245,7 +1235,7 @@
             <!-- Active Upload Queue (Preserves upload feedback & progress from document-service.js) -->
             <div id="pending-docs-upload-bar" style="display:none;margin-bottom:1rem;">
               <div class="flex items-center justify-between mb-2">
-                <span class="text-xs font-bold text-[#F5F5F5]">Active Document Uploads</span>
+                <span class="text-xs font-bold text-[#2C2C2C]">Active Document Uploads</span>
                 <button type="button" id="btn-upload-all-docs" onclick="uploadAllPendingDocuments()" style="display:none;" class="btn-primary-stitch text-xs py-1 px-2.5 rounded cursor-pointer">
                   Upload All Queued
                 </button>
@@ -1259,7 +1249,7 @@
               <div class="ms-doc-view-header">
                 <div class="ms-doc-view-title-group">
                   <h3 class="ms-doc-view-heading">
-                    <span class="material-symbols-outlined text-xl text-[#0078D4]">grid_view</span>
+                    <span class="material-symbols-outlined text-xl text-[#0247AE]">grid_view</span>
                     <span>Document Categories</span>
                   </h3>
                   <p class="ms-doc-view-subheading">Select a category tile to explore files in Windows desktop view</p>
@@ -1397,6 +1387,12 @@
           </button>
         </div>
       </aside>
+
+      <!-- Floating Action Button for Invite Peers -->
+      <button type="button" id="btn-floating-invite" onclick="showInviteModal()" class="floating-invite-btn" title="Invite Peers with 5-digit Suite Code">
+        <span class="material-symbols-outlined">person_add</span>
+        <span>Invite Peers</span>
+      </button>
 
       <!-- ═════════════════════════════════════════════════════════════ -->
       <!-- SLIDE-OUT DRAWER 1: GROUP CHAT (#chat-panel)                 -->

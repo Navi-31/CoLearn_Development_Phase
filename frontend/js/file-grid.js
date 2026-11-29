@@ -464,9 +464,16 @@ function openCategoryExplorer(catKey, fromOverview) {
   // Switch screens
   const screenOverview = document.getElementById('doc-screen-overview');
   const screenExplorer = document.getElementById('doc-screen-explorer');
-  if (screenOverview) screenOverview.style.display = 'none';
+  if (screenOverview) {
+    screenOverview.style.display = 'none';
+    screenOverview.classList.remove('doc-screen-entering');
+  }
   if (screenExplorer) {
     screenExplorer.style.display = 'block';
+    screenExplorer.classList.remove('doc-screen-entering');
+    // Trigger smooth entering animation
+    void screenExplorer.offsetWidth;
+    screenExplorer.classList.add('doc-screen-entering');
     screenExplorer.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 }
@@ -553,8 +560,16 @@ function closeCategoryExplorer() {
   _flCurrentExpandedCat = null;
   const screenOverview = document.getElementById('doc-screen-overview');
   const screenExplorer = document.getElementById('doc-screen-explorer');
-  if (screenExplorer) screenExplorer.style.display = 'none';
-  if (screenOverview) screenOverview.style.display = 'block';
+  if (screenExplorer) {
+    screenExplorer.style.display = 'none';
+    screenExplorer.classList.remove('doc-screen-entering');
+  }
+  if (screenOverview) {
+    screenOverview.style.display = 'block';
+    screenOverview.classList.remove('doc-screen-entering');
+    void screenOverview.offsetWidth;
+    screenOverview.classList.add('doc-screen-entering');
+  }
   _closeFileCtxMenu();
 }
 
