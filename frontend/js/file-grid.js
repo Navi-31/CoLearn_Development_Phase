@@ -495,13 +495,23 @@ function _renderExplorerCategoryView(catKey, files) {
   if (!grid) return;
 
   if (files.length === 0) {
+    const catIcons = {
+      pdf: 'picture_as_pdf',
+      docx: 'description',
+      pptx: 'slideshow',
+      image: 'image',
+    };
+    const catIcon = catIcons[catKey] || 'upload_file';
+
     grid.innerHTML = `
       <div class="win-explorer-empty">
-        <span class="material-symbols-outlined" style="color:${def.color};">folder_open</span>
+        <div class="win-empty-icon-halo win-empty-${_esc(catKey)}">
+          <span class="material-symbols-outlined">${catIcon}</span>
+        </div>
         <div class="win-explorer-empty-title">No ${def.label} documents yet</div>
         <div class="win-explorer-empty-sub">Upload your first ${def.label} study material to this suite.</div>
-        <button type="button" onclick="handleDocumentUpload()" class="ms-quick-upload-btn">
-          <span class="material-symbols-outlined text-sm">upload</span>
+        <button type="button" onclick="handleDocumentUpload()" class="win-empty-upload-btn" title="Upload ${def.label}">
+          <span class="material-symbols-outlined">cloud_upload</span>
           <span>Upload ${def.label}</span>
         </button>
       </div>`;

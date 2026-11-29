@@ -245,11 +245,14 @@ async function _processJoinInput(raw, user) {
 
     if (joinRes.success) {
       const suite = {
-        id:        inviteData.suiteId,
-        name:      joinRes.suite ? joinRes.suite.name : inviteData.suiteName,
-        isPrivate: joinRes.suite ? joinRes.suite.isPrivate : false,
-        ownerUid:  joinRes.suite ? joinRes.suite.ownerUid : null,
-        type:      'joined',
+        id:         inviteData.suiteId,
+        name:       joinRes.suite ? joinRes.suite.name : inviteData.suiteName,
+        isPrivate:  joinRes.suite ? joinRes.suite.isPrivate : false,
+        ownerUid:   joinRes.suite ? joinRes.suite.ownerUid : null,
+        hostUid:    joinRes.suite ? (joinRes.suite.hostUid || joinRes.suite.ownerUid) : null,
+        adminUids:  joinRes.suite && Array.isArray(joinRes.suite.adminUids) ? joinRes.suite.adminUids : [],
+        adminLimit: joinRes.suite && typeof joinRes.suite.adminLimit === 'number' ? joinRes.suite.adminLimit : 3,
+        type:       'joined',
       };
       AppState.saveSuite(suite);
       navigate('view-workspace');
@@ -485,6 +488,10 @@ function getSseListenerInfo() {
     window._cachedWorkspaceMembers = displayMembers;
     if (AppState && AppState.currentSuite) {
       AppState.currentSuite.members = displayMembers;
+      const derivedAdmins = displayMembers.filter(m => m && (m.isAdmin || m.role === 'ADMIN')).map(m => m.uid);
+      if (derivedAdmins.length > 0 || !Array.isArray(AppState.currentSuite.adminUids)) {
+        AppState.currentSuite.adminUids = Array.from(new Set([...(AppState.currentSuite.adminUids || []), ...derivedAdmins]));
+      }
     }
 
     // Update sidebar members list
@@ -521,23 +528,25 @@ function getSseListenerInfo() {
         const isOnline = !!(presenceMap[m.uid] && presenceMap[m.uid].online) || (isSelfInActiveSuite && m.uid === currentUid);
 
         let badges = isOnline
-          ? `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--fl-green, #16a34a);margin-right:4px;"></span> <span style="color:var(--fl-green, #16a34a);font-weight:600;">Online</span>`
-          : `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--fl-text-muted, #94a3b8);margin-right:4px;"></span> <span style="color:var(--fl-text-muted, #64748b);">Offline</span>`;
+          ? `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#16a34a;margin-right:5px;"></span><span style="color:#16a34a;font-weight:600;">Online</span>`
+          : `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#8E9099;margin-right:5px;"></span><span style="color:#587D90;">Offline</span>`;
 
         if (m.isHost) {
-          badges += ` <span style="background:var(--fl-accent-bg);color:var(--fl-accent-dark);padding:2px 6px;border-radius:4px;font-size:0.65rem;margin-left:4px;font-weight:700;">HOST</span>`;
+          badges += ` <span style="background:#EBF8FF;color:#0247AE;border:1px solid #BEE3F8;padding:1px 6px;border-radius:4px;font-size:0.65rem;margin-left:6px;font-weight:700;">HOST</span>`;
         } else if (m.isAdmin) {
-          badges += ` <span style="background:var(--fl-yellow-bg);color:var(--fl-yellow);padding:2px 6px;border-radius:4px;font-size:0.65rem;margin-left:4px;font-weight:700;">ADMIN</span>`;
+          badges += ` <span style="background:#FEF3C7;color:#B45309;border:1px solid #FDE68A;padding:1px 6px;border-radius:4px;font-size:0.65rem;margin-left:6px;font-weight:700;">ADMIN</span>`;
         } else {
-          badges += ` <span style="background:#f1f5f9;color:#475569;padding:2px 6px;border-radius:4px;font-size:0.65rem;margin-left:4px;font-weight:600;">MEMBER</span>`;
+          badges += ` <span style="background:#F6F3F2;color:#587D90;border:1px solid #E1DFE2;padding:1px 6px;border-radius:4px;font-size:0.65rem;margin-left:6px;font-weight:600;">MEMBER</span>`;
         }
 
+        const roleString = m.isHost ? 'HOST' : (m.isAdmin ? 'ADMIN' : 'MEMBER');
+
         return `
-          <div class="member-card" data-uid="${escapeHtml(m.uid || '')}" data-name="${escapeHtml(m.name || '')}" data-online="${isOnline ? '1' : '0'}" data-host="${m.isHost ? '1' : '0'}" style="animation:fadeIn 0.3s ease;display:flex;align-items:center;gap:0.75rem;padding:0.75rem 1rem;border-bottom:1px solid var(--fl-border);cursor:context-menu;">
-            <div class="member-avatar" style="${colorStyle};width:36px;height:36px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;flex-shrink:0;">${initial}</div>
+          <div class="member-card" data-uid="${escapeHtml(m.uid || '')}" data-name="${escapeHtml(m.name || '')}" data-online="${isOnline ? '1' : '0'}" data-host="${m.isHost ? '1' : '0'}" data-admin="${m.isAdmin ? '1' : '0'}" data-role="${roleString}" style="display:flex;align-items:center;gap:0.75rem;padding:0.6rem 0.75rem;border-radius:8px;border:1px solid transparent;background:transparent;cursor:context-menu;transition:background 0.15s ease;" onmouseenter="this.style.background='#F8F9FA'" onmouseleave="this.style.background='transparent'">
+            <div class="member-avatar" style="${colorStyle};width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:0.85rem;flex-shrink:0;">${initial}</div>
             <div style="min-width:0;flex:1;">
-              <div class="member-name" style="font-weight:600;font-size:0.9rem;color:var(--fl-text-hi);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(m.name || 'Unknown')}</div>
-              <div style="font-size:0.75rem;color:var(--fl-text-muted);display:flex;align-items:center;margin-top:2px;">${badges}</div>
+              <div class="member-name" style="font-weight:600;font-size:0.85rem;color:#2C2C2C;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(m.name || 'Unknown')}</div>
+              <div style="font-size:0.72rem;color:#587D90;display:flex;align-items:center;margin-top:2px;">${badges}</div>
             </div>
           </div>`;
       }).join('');
@@ -553,13 +562,14 @@ function getSseListenerInfo() {
       memberGrid.innerHTML = displayMembers.map((m, i) => {
         const bgStyle = avatarColorsGrid[i % avatarColorsGrid.length] || '';
         const isOnline = !!(presenceMap[m.uid] && presenceMap[m.uid].online) || (isSelfInActiveSuite && m.uid === currentUid);
-          const roleLabel = m.isHost ? 'Host' : (m.isAdmin ? 'Admin' : 'Member');
-          return `<div class="member-card" data-uid="${escapeHtml(m.uid || '')}" data-name="${escapeHtml(m.name || '')}" data-online="${isOnline ? '1' : '0'}" data-host="${m.isHost ? '1' : '0'}" style="background:var(--c-lightgray);border-radius:9px;padding:0.6rem 0.8rem;font-size:0.85rem;color:var(--c-charcoal);animation:fadeIn 0.3s ease;cursor:context-menu;">
-          <div style="display:flex;align-items:center;justify-content:space-between;">
-            <span style="font-weight:600;">${escapeHtml(m.name || 'Unknown')}</span>
-            <span style="font-size:0.72rem;font-weight:600;color:${isOnline ? 'var(--fl-green, #16a34a)' : 'var(--fl-text-muted, #64748b)'};">${isOnline ? '● Online' : '○ Offline'}</span>
+        const roleLabel = m.isHost ? 'Host' : (m.isAdmin ? 'Admin' : 'Member');
+        const roleString = m.isHost ? 'HOST' : (m.isAdmin ? 'ADMIN' : 'MEMBER');
+        return `<div class="member-card" data-uid="${escapeHtml(m.uid || '')}" data-name="${escapeHtml(m.name || '')}" data-online="${isOnline ? '1' : '0'}" data-host="${m.isHost ? '1' : '0'}" data-admin="${m.isAdmin ? '1' : '0'}" data-role="${roleString}" style="background:#FFFFFF;border:1px solid #E1DFE2;border-radius:10px;padding:0.75rem 1rem;font-size:0.85rem;color:#2C2C2C;box-shadow:0 1px 3px rgba(45,67,88,0.04);cursor:context-menu;">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+            <span style="font-weight:600;color:#2C2C2C;">${escapeHtml(m.name || 'Unknown')}</span>
+            <span style="font-size:0.72rem;font-weight:600;color:${isOnline ? '#16a34a' : '#587D90'};">${isOnline ? '● Online' : '○ Offline'}</span>
           </div>
-          <span style="color:var(--c-slate);font-size:0.78rem;">${m.username ? '@' + escapeHtml(m.username) : ''} · ${roleLabel}</span>
+          <span style="color:#587D90;font-size:0.75rem;">${m.username ? '@' + escapeHtml(m.username) : ''} · <strong style="color:#2C2C2C;">${roleLabel}</strong></span>
         </div>`;
       }).join('');
     }

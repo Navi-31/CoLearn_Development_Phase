@@ -189,11 +189,16 @@ async function openExistingSuite(suiteId, suiteName) {
     const data = await API.getSuite(suiteId);
     if (data.success && data.suite) {
       const suite = {
-        id:        data.suite.id,
-        name:      data.suite.name,
-        isPrivate: data.suite.isPrivate,
-        ownerUid:  data.suite.ownerUid,
-        type:      'existing',
+        id:         data.suite.id,
+        name:       data.suite.name,
+        isPrivate:  data.suite.isPrivate,
+        ownerUid:   data.suite.ownerUid,
+        hostUid:    data.suite.hostUid || data.suite.ownerUid,
+        adminUids:  Array.isArray(data.suite.adminUids) ? data.suite.adminUids : [],
+        adminLimit: typeof data.suite.adminLimit === 'number' ? data.suite.adminLimit : 3,
+        adminCount: typeof data.suite.adminCount === 'number' ? data.suite.adminCount : (Array.isArray(data.suite.adminUids) ? data.suite.adminUids.length : 0),
+        memberUids: Array.isArray(data.suite.memberUids) ? data.suite.memberUids : [],
+        type:       'existing',
       };
       AppState.saveSuite(suite);
       // 5. Open Workspace
@@ -366,12 +371,16 @@ async function createSuite(type) {
     const data = await API.createSuite({ uid: u.uid, name, isPrivate, adminLimit });
     if (data.success) {
       const suite = {
-        id:        data.suite.id,
-        name:      data.suite.name,
-        isPrivate: data.suite.isPrivate,
+        id:         data.suite.id,
+        name:       data.suite.name,
+        isPrivate:  data.suite.isPrivate,
         adminLimit: data.suite.adminLimit || adminLimit || 3,
-        ownerUid:  u.uid,
-        type:      'permanent',
+        adminCount: 0,
+        adminUids:  [],
+        ownerUid:   u.uid,
+        hostUid:    u.uid,
+        memberUids: [u.uid],
+        type:       'permanent',
       };
       AppState.saveSuite(suite);
       // Refresh suite list (non-blocking) then navigate

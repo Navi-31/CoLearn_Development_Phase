@@ -118,8 +118,15 @@ function initWorkspace() {
   // Fetch initial suite members from REST API immediately
   if (suite && suite.id && typeof API !== 'undefined' && typeof API.getSuiteMembers === 'function') {
     API.getSuiteMembers(suite.id).then(res => {
-      if (res && res.success && Array.isArray(res.members)) {
-        if (typeof updateWorkspaceMembers === 'function') {
+      if (res && res.success) {
+        if (AppState && AppState.currentSuite) {
+          if (typeof res.adminLimit === 'number') AppState.currentSuite.adminLimit = res.adminLimit;
+          if (typeof res.adminCount === 'number') AppState.currentSuite.adminCount = res.adminCount;
+          if (Array.isArray(res.members)) {
+            AppState.currentSuite.adminUids = res.members.filter(m => m && (m.isAdmin || m.role === 'ADMIN')).map(m => m.uid);
+          }
+        }
+        if (Array.isArray(res.members) && typeof updateWorkspaceMembers === 'function') {
           updateWorkspaceMembers(res.members);
         }
       }
@@ -491,6 +498,8 @@ function toggleChat() {
    ═══════════════════════════════════════════════════════════════ */
 let _suitePresenceRef       = null;
 let _suitePresenceListener  = null;
+let _suiteChildAddedListener = null;
+let _suiteChildRemovedListener = null;
 let _suiteConnectedListener = null;
 let _currentPresenceSuiteId = null;
 
@@ -594,16 +603,25 @@ async function initSuitePresence(suiteId) {
     if (statusEl && typeof _pcPeerId !== 'undefined' && _pcPeerId) {
       const isPeerOnline = !!(data[_pcPeerId] && data[_pcPeerId].online);
       statusEl.innerHTML = isPeerOnline
-        ? '<span style="color:var(--fl-green, #16a34a);font-weight:600;">● Online</span>'
-        : '<span style="color:var(--fl-text-muted, #64748b);">○ Offline</span>';
+        ? '<span style="color:#16a34a;font-weight:600;">● Online</span>'
+        : '<span style="color:#587D90;">○ Offline</span>';
     }
   });
 
-  suitePresenceRef.on('child_added', (childSnap) => {
-    console.log(`[Presence] member added=${childSnap.key}`);
+  _suiteChildAddedListener = suitePresenceRef.on('child_added', (childSnap) => {
+    const p = childSnap.val();
+    if (p && childSnap.key) {
+      window._suitePresenceMap = window._suitePresenceMap || {};
+      window._suitePresenceMap[childSnap.key] = p;
+      if (typeof updateWorkspaceMembers === 'function') updateWorkspaceMembers();
+    }
   });
-  suitePresenceRef.on('child_removed', (childSnap) => {
-    console.log(`[Presence] member removed=${childSnap.key}`);
+
+  _suiteChildRemovedListener = suitePresenceRef.on('child_removed', (childSnap) => {
+    if (childSnap.key && window._suitePresenceMap) {
+      delete window._suitePresenceMap[childSnap.key];
+      if (typeof updateWorkspaceMembers === 'function') updateWorkspaceMembers();
+    }
   });
 }
 
@@ -619,9 +637,20 @@ function cleanupSuitePresence() {
     try { window.fsRtdb.ref('.info/connected').off('value', _suiteConnectedListener); } catch (_) {}
     _suiteConnectedListener = null;
   }
-  if (_suitePresenceListener && window.fsRtdb && _currentPresenceSuiteId) {
-    try { window.fsRtdb.ref(`suites/${_currentPresenceSuiteId}/presence`).off('value', _suitePresenceListener); } catch (_) {}
-    _suitePresenceListener = null;
+  if (_currentPresenceSuiteId && window.fsRtdb) {
+    const pRef = window.fsRtdb.ref(`suites/${_currentPresenceSuiteId}/presence`);
+    if (_suitePresenceListener) {
+      try { pRef.off('value', _suitePresenceListener); } catch (_) {}
+      _suitePresenceListener = null;
+    }
+    if (_suiteChildAddedListener) {
+      try { pRef.off('child_added', _suiteChildAddedListener); } catch (_) {}
+      _suiteChildAddedListener = null;
+    }
+    if (_suiteChildRemovedListener) {
+      try { pRef.off('child_removed', _suiteChildRemovedListener); } catch (_) {}
+      _suiteChildRemovedListener = null;
+    }
   }
   _currentPresenceSuiteId = null;
   window._suitePresenceMap = {};
@@ -864,8 +893,17 @@ async function admitMemberRequest(requestId, requesterName) {
       loadSuiteJoinRequests(suite.id);
       if (typeof API.getSuiteMembers === 'function') {
         const memRes = await API.getSuiteMembers(suite.id);
-        if (memRes && memRes.success && typeof updateWorkspaceMembers === 'function') {
-          updateWorkspaceMembers(memRes.members);
+        if (memRes && memRes.success) {
+          if (AppState && AppState.currentSuite) {
+            if (typeof memRes.adminLimit === 'number') AppState.currentSuite.adminLimit = memRes.adminLimit;
+            if (typeof memRes.adminCount === 'number') AppState.currentSuite.adminCount = memRes.adminCount;
+            if (Array.isArray(memRes.members)) {
+              AppState.currentSuite.adminUids = memRes.members.filter(m => m && (m.isAdmin || m.role === 'ADMIN')).map(m => m.uid);
+            }
+          }
+          if (typeof updateWorkspaceMembers === 'function') {
+            updateWorkspaceMembers(memRes.members);
+          }
         }
       }
     } else {

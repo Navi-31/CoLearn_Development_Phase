@@ -218,9 +218,14 @@ function _initAppNav(hadSession) {
             // Update suite data in case it changed
             AppState.currentSuite = {
               ...AppState.currentSuite,
-              name:      data.suite.name,
-              isPrivate: data.suite.isPrivate,
-              ownerUid:  data.suite.ownerUid,
+              name:       data.suite.name,
+              isPrivate:  data.suite.isPrivate,
+              ownerUid:   data.suite.ownerUid,
+              hostUid:    data.suite.hostUid || data.suite.ownerUid,
+              adminUids:  Array.isArray(data.suite.adminUids) ? data.suite.adminUids : (AppState.currentSuite.adminUids || []),
+              adminLimit: typeof data.suite.adminLimit === 'number' ? data.suite.adminLimit : (AppState.currentSuite.adminLimit || 3),
+              adminCount: typeof data.suite.adminCount === 'number' ? data.suite.adminCount : 0,
+              memberUids: Array.isArray(data.suite.memberUids) ? data.suite.memberUids : (AppState.currentSuite.memberUids || []),
             };
             AppState.saveSession();
             history.replaceState({ view: 'view-workspace', suiteId: AppState.currentSuite.id }, '');

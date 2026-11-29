@@ -70,7 +70,6 @@ function initMemberContextMenu() {
 }
 
 /* ══ Public: showMemberContextMenu ══════════════════════════ */
-/* ══ Public: showMemberContextMenu ══════════════════════════ */
 function showMemberContextMenu(e, memberId, memberName, isCallerHost) {
   if (e && e.preventDefault) e.preventDefault();
   if (e && e.stopPropagation) e.stopPropagation();
@@ -79,37 +78,56 @@ function showMemberContextMenu(e, memberId, memberName, isCallerHost) {
   if (!_cmMenuEl) return;
 
   var currentUser = window.AppState && window.AppState.currentUser;
-  var currentUid  = currentUser ? currentUser.uid : null;
+  var currentUid  = currentUser ? (currentUser.uid || currentUser.id) : null;
+  if (!currentUid && typeof firebase !== 'undefined' && firebase.auth && firebase.auth().currentUser) {
+    currentUid = firebase.auth().currentUser.uid;
+  }
   var suite       = window.AppState && window.AppState.currentSuite;
   var isSelf      = Boolean(currentUid && memberId === currentUid);
 
+  // Find target card and caller card if available in DOM
+  var targetCard = (e && e.target && e.target.closest) ? e.target.closest('.member-card[data-uid], .member-card[data-member-uid]') : document.querySelector('.member-card[data-uid="' + memberId + '"]');
+  var callerCard = currentUid ? document.querySelector('.member-card[data-uid="' + currentUid + '"]') : null;
+
+  var cachedMembers = window._cachedWorkspaceMembers || (suite && suite.members) || [];
+  var myMemberObj = Array.isArray(cachedMembers) ? cachedMembers.find(function(m) { return m && (m.uid === currentUid || m.id === currentUid); }) : null;
+  var targetMember = Array.isArray(cachedMembers) ? cachedMembers.find(function(m) { return m && (m.uid === memberId || m.id === memberId); }) : null;
+
   // 1. Determine Current User Role: HOST, ADMIN, MEMBER
   var callerIsHost = Boolean(
-    isCallerHost || (suite && currentUser && (
-      suite.ownerUid === currentUser.uid ||
-      suite.hostUid === currentUser.uid
-    ))
+    isCallerHost ||
+    (window.AppState && window.AppState.wsRole === 'host') ||
+    (suite && currentUid && (
+      suite.ownerUid === currentUid ||
+      suite.hostUid === currentUid
+    )) ||
+    (callerCard && (callerCard.dataset.host === '1' || callerCard.dataset.role === 'HOST')) ||
+    (myMemberObj && (myMemberObj.isHost || myMemberObj.role === 'HOST' || myMemberObj.role === 'host'))
   );
 
   var callerIsAdmin = Boolean(
-    !callerIsHost && suite && currentUser && Array.isArray(suite.adminUids) && suite.adminUids.includes(currentUser.uid)
+    !callerIsHost && (
+      (window.AppState && window.AppState.wsRole === 'admin') ||
+      (suite && currentUid && Array.isArray(suite.adminUids) && suite.adminUids.includes(currentUid)) ||
+      (callerCard && (callerCard.dataset.admin === '1' || callerCard.dataset.role === 'ADMIN')) ||
+      (myMemberObj && (myMemberObj.isAdmin || myMemberObj.role === 'ADMIN' || myMemberObj.role === 'admin'))
+    )
   );
 
   var callerRole = callerIsHost ? 'HOST' : (callerIsAdmin ? 'ADMIN' : 'MEMBER');
 
   // 2. Determine Target Member Role: HOST, ADMIN, MEMBER
-  var cachedMembers = window._cachedWorkspaceMembers || (suite && suite.members) || [];
-  var targetMember = Array.isArray(cachedMembers) ? cachedMembers.find(function(m) { return m && m.uid === memberId; }) : null;
-
   var targetIsHost = Boolean(
+    (targetCard && (targetCard.dataset.host === '1' || targetCard.dataset.role === 'HOST')) ||
     (suite && (suite.ownerUid === memberId || suite.hostUid === memberId)) ||
-    (targetMember && targetMember.isHost)
+    (targetMember && (targetMember.isHost || targetMember.role === 'HOST' || targetMember.role === 'host'))
   );
 
   var targetIsAdmin = Boolean(
     !targetIsHost && (
+      (targetCard && (targetCard.dataset.admin === '1' || targetCard.dataset.role === 'ADMIN')) ||
       (suite && Array.isArray(suite.adminUids) && suite.adminUids.includes(memberId)) ||
-      (targetMember && targetMember.isAdmin)
+      (targetMember && (targetMember.isAdmin || targetMember.role === 'ADMIN' || targetMember.role === 'admin'))
     )
   );
 
@@ -328,6 +346,8 @@ async function _cmPromoteAdmin(memberId, memberName) {
       // Update local adminUids immediately for context-menu role detection
       if (!Array.isArray(suite.adminUids)) suite.adminUids = [];
       if (!suite.adminUids.includes(memberId)) suite.adminUids.push(memberId);
+      var cardEl = document.querySelector('.member-card[data-uid="' + memberId + '"]');
+      if (cardEl) { cardEl.dataset.admin = '1'; cardEl.dataset.role = 'ADMIN'; }
       // Update resp.adminCount on suite for limit display
       if (resp.adminCount !== undefined) suite.adminCount = resp.adminCount;
       if (resp.adminLimit !== undefined) suite.adminLimit = resp.adminLimit;
@@ -364,6 +384,8 @@ async function _cmDemoteAdmin(memberId, memberName) {
       if (Array.isArray(suite.adminUids)) {
         suite.adminUids = suite.adminUids.filter(function(id) { return id !== memberId; });
       }
+      var cardEl = document.querySelector('.member-card[data-uid="' + memberId + '"]');
+      if (cardEl) { cardEl.dataset.admin = '0'; cardEl.dataset.role = 'MEMBER'; }
       if (resp.adminCount !== undefined) suite.adminCount = resp.adminCount;
       if (resp.adminLimit !== undefined) suite.adminLimit = resp.adminLimit;
       // Re-fetch authoritative member list from backend to refresh role badges
@@ -522,6 +544,7 @@ function _patchMemberCards() {
           showMemberContextMenu({
             clientX: touchStartX,
             clientY: touchStartY,
+            target: card,
             preventDefault: function() {},
             stopPropagation: function() {}
           }, uid, name);
