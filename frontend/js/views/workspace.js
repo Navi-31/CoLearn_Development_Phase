@@ -1172,7 +1172,13 @@ function copyInviteLink() {
   copyInviteCode();
 }
 
-function showInviteModal() { openModal('modal-ws-invite'); }
+function showInviteModal() {
+  if (typeof window.showInviteModal === 'function' && window.showInviteModal !== showInviteModal) {
+    window.showInviteModal();
+    return;
+  }
+  openModal('modal-ws-invite');
+}
 
 /* -- Live Media Status, Screen Share Toggle, & Voice Session Controls -- */
 setInterval(function() {

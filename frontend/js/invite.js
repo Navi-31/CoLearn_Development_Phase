@@ -17,7 +17,7 @@ let _sseReconnectCount  = 0;    // How many times SSE has dropped and reconnecte
    ══════════════════════════════════════════════════════════════════ */
 
 /**
- * Called by the "+ Invite" button or Floating Action Button in the workspace.
+ * Called by the "+ Invite Peers" button in the workspace sidebar.
  * Opens the modal and immediately displays or fetches the 5-digit code.
  */
 async function showInviteModal() {
@@ -577,11 +577,16 @@ function getSseListenerInfo() {
     // Toggle "+ Invite Peers" button visibility (Host and Admins only)
     const activeSuite = AppState.currentSuite;
     const activeUser  = AppState.currentUser;
-    const isHostOrAdmin = Boolean(activeUser && activeSuite && (
-      activeSuite.hostUid === activeUser.uid ||
-      activeSuite.ownerUid === activeUser.uid ||
-      (Array.isArray(activeSuite.adminUids) && activeSuite.adminUids.includes(activeUser.uid))
-    ));
+    const currentMember = (activeUser && Array.isArray(displayMembers)) ? displayMembers.find(m => m && m.uid === activeUser.uid) : null;
+    const isHostOrAdmin = Boolean(
+      (AppState && (AppState.wsRole === 'host' || AppState.wsRole === 'admin')) ||
+      (activeUser && activeSuite && (
+        activeSuite.hostUid === activeUser.uid ||
+        activeSuite.ownerUid === activeUser.uid ||
+        (Array.isArray(activeSuite.adminUids) && activeSuite.adminUids.includes(activeUser.uid))
+      )) ||
+      (currentMember && (currentMember.isHost || currentMember.isAdmin || currentMember.role === 'HOST' || currentMember.role === 'ADMIN'))
+    );
     const sidebarInviteBtn = document.getElementById('btn-sidebar-invite');
     if (sidebarInviteBtn) {
       sidebarInviteBtn.style.display = isHostOrAdmin ? '' : 'none';
