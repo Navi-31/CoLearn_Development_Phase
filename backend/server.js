@@ -658,6 +658,13 @@ wss.on('connection', (ws) => {
     try {
       const message = JSON.parse(raw.toString());
 
+      if (message.type === 'ping') {
+        if (ws.readyState === 1) {
+          ws.send(JSON.stringify({ type: 'pong' }));
+        }
+        return;
+      }
+
       if (message.type === 'join') {
         roomId = String(message.roomId || '');
         uid = String(message.uid || '');
@@ -672,6 +679,10 @@ wss.on('connection', (ws) => {
         }
 
         const room = videoRooms.get(roomId);
+        const existingWs = room.get(uid);
+        if (existingWs && existingWs !== ws) {
+          try { existingWs.close(1000, 'replaced'); } catch (_) {}
+        }
 
         for (const [peerUid, peerWs] of room) {
           if (peerUid === uid) continue;

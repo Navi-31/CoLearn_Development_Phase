@@ -488,11 +488,46 @@ const SignalManager = (function () {
     let ws = null;
     let isConnected = false;
     let isJoined = false;
+    let manuallyClosed = false;
+    let reconnectTimer = null;
+    let reconnectAttempt = 0;
+    let pingInterval = null;
     let joinPromise = null;
     let resolveJoin = null;
     let rejectJoin = null;
     let joinTimeout = null;
     const sendQueue = [];
+
+    function _stopHeartbeat() {
+      if (pingInterval) {
+        clearInterval(pingInterval);
+        pingInterval = null;
+      }
+    }
+
+    function _startHeartbeat() {
+      _stopHeartbeat();
+      pingInterval = setInterval(() => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          } catch (_) {}
+        }
+      }, 25000);
+    }
+
+    function _scheduleReconnect() {
+      if (manuallyClosed || reconnectTimer) return;
+      const delay = Math.min(1000 * Math.pow(2, reconnectAttempt), 10000);
+      reconnectAttempt++;
+      console.info(`[SignalManager] Scheduling WebSocket reconnect in ${delay}ms (attempt ${reconnectAttempt}, room=${suiteId})`);
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (!manuallyClosed) {
+          _connectWs();
+        }
+      }, delay);
+    }
 
     function _getWsUrl() {
       if (window.CONFIG && window.CONFIG.WS_URL) {
@@ -525,11 +560,15 @@ const SignalManager = (function () {
         return;
       }
       console.info(`[SignalManager] Connecting to WebSocket: ${url} (room=${suiteId})`);
-      ws = new WebSocket(url);
+      const currentSocket = new WebSocket(url);
+      ws = currentSocket;
 
-      ws.onopen = () => {
+      currentSocket.onopen = () => {
+        if (ws !== currentSocket) return;
         console.info(`[SignalManager] WebSocket connected to ${url}`);
         isConnected = true;
+        reconnectAttempt = 0;
+        _startHeartbeat();
 
         // Send join message
         _sendRaw({
@@ -547,12 +586,14 @@ const SignalManager = (function () {
         }
       };
 
-      ws.onmessage = async (event) => {
+      currentSocket.onmessage = async (event) => {
         try {
           const msg = JSON.parse(event.data);
           const { type, uid, fromUid, sdp, candidate } = msg;
 
-          if (type === 'joined') {
+          if (type === 'pong') {
+            return;
+          } else if (type === 'joined') {
             isJoined = true;
             if (joinTimeout) clearTimeout(joinTimeout);
             joinTimeout = null;
@@ -603,7 +644,13 @@ const SignalManager = (function () {
         }
       };
 
-      ws.onclose = () => {
+      currentSocket.onclose = () => {
+        if (ws === currentSocket) {
+          ws = null;
+        } else {
+          return;
+        }
+        _stopHeartbeat();
         console.info('[SignalManager] WebSocket closed');
         isConnected = false;
         isJoined = false;
@@ -614,9 +661,12 @@ const SignalManager = (function () {
         rejectJoin = null;
         joinPromise = null;
         if (reject) reject(new Error('WebSocket closed before joining the signaling room.'));
+        if (!manuallyClosed) {
+          _scheduleReconnect();
+        }
       };
 
-      ws.onerror = (err) => {
+      currentSocket.onerror = (err) => {
         console.error('[SignalManager] WebSocket error:', err);
       };
     }
@@ -661,6 +711,11 @@ const SignalManager = (function () {
 
     /** Announce presence (establishes WS connection and joins room) */
     async function announcePresence(data) {
+      manuallyClosed = false;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       if (isJoined && ws && ws.readyState === WebSocket.OPEN) return true;
       if (joinPromise) return joinPromise;
       joinPromise = new Promise((resolve, reject) => {
@@ -683,8 +738,25 @@ const SignalManager = (function () {
       return joinPromise;
     }
 
+    /** Check whether WebSocket is currently open and joined */
+    function isAlive() {
+      return Boolean(!manuallyClosed && ws && ws.readyState === WebSocket.OPEN && isJoined);
+    }
+
+    /** Ensure signaling socket is connected and joined */
+    async function ensureConnected() {
+      if (isAlive()) return true;
+      return announcePresence({ uid: myUid });
+    }
+
     /** Remove own presence */
     async function removePresence() {
+      manuallyClosed = true;
+      _stopHeartbeat();
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       isJoined = false;
       if (ws) {
         const currentWs = ws;
@@ -726,6 +798,12 @@ const SignalManager = (function () {
 
     /** Clean up callbacks and close WS */
     function cleanup() {
+      manuallyClosed = true;
+      _stopHeartbeat();
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       peerJoinedCallbacks.length = 0;
       peerLeftCallbacks.length   = 0;
       offerCallbacks.length      = 0;
@@ -750,6 +828,7 @@ const SignalManager = (function () {
     return {
       sendOffer, sendAnswer, sendIceCandidate,
       announcePresence, removePresence,
+      isAlive, ensureConnected,
       onPeerJoined, onPeerLeft,
       onOffer, onAnswer, onIceCandidate,
       getPresence,
@@ -802,8 +881,18 @@ const PeerConnectionManager = (function () {
 
     /** Get existing or create new RTCPeerConnection for a peer */
     function _getOrCreatePC(peerId) {
-      if (peerConnections[peerId]) {
-        return peerConnections[peerId];
+      const existing = peerConnections[peerId];
+      if (existing) {
+        if (
+          existing.connectionState === 'closed' ||
+          existing.signalingState === 'closed' ||
+          existing.connectionState === 'failed'
+        ) {
+          console.info(`[PCM:${myUid.slice(0,6)}] Replacing stale PC (${existing.connectionState}/${existing.signalingState}) for ${peerId.slice(0,6)}`);
+          closePeer(peerId);
+        } else {
+          return existing;
+        }
       }
 
       const pc = new RTCPeerConnection(WebRTCConfig.rtcConfig);
@@ -843,12 +932,16 @@ const PeerConnectionManager = (function () {
           if (!remoteStreams[peerId]) {
             remoteStreams[peerId] = new MediaStream();
           }
-          remoteStreams[peerId].addTrack(event.track);
+          if (!remoteStreams[peerId].getTracks().includes(event.track)) {
+            remoteStreams[peerId].addTrack(event.track);
+          }
           stream = remoteStreams[peerId];
+        } else {
+          remoteStreams[peerId] = stream;
         }
-        console.log(`[RTC] REMOTE TRACK peer=${peerId} kind=${event.track.kind} stream=${stream ? stream.id : 'none'}`);
+        console.log(`[RTC] REMOTE TRACK peer=${peerId} kind=${event.track.kind} readyState=${event.track.readyState} muted=${event.track.muted} stream=${stream ? stream.id : 'none'}`);
         if (isScreen) {
-          console.log(`[ScreenRTC] remote screen track peer=${peerId}`);
+          console.log(`[ScreenRTC] remote screen track peer=${peerId} kind=${event.track.kind}`);
         }
         console.log(`[VideoDebug] remote track from=${peerId}`);
         console.info(`[PCM:${myUid.slice(0,6)}] ✅ ontrack ← ${peerId.slice(0,6)} kind=${event.track.kind}`);
@@ -930,6 +1023,9 @@ const PeerConnectionManager = (function () {
         if (s === 'connected' || s === 'connecting') {
           console.info(`[PCM:${myUid.slice(0,6)}] connectToPeer(${peerId.slice(0,6)}): already ${s} — skipping`);
           return;
+        }
+        if (s === 'closed' || s === 'failed' || peerConnections[peerId].signalingState === 'closed') {
+          closePeer(peerId);
         }
       }
 
@@ -1013,9 +1109,16 @@ const PeerConnectionManager = (function () {
      */
     async function handleIceCandidate(fromPeerId, candidateData) {
       console.log(`[RTC] ICE received peer=${fromPeerId}`);
-      const pc = peerConnections[fromPeerId];
-      const candidate = new RTCIceCandidate(candidateData);
+      if (!candidateData) return;
+      let candidate;
+      try {
+        candidate = new RTCIceCandidate(candidateData);
+      } catch (e) {
+        console.warn(`[PCM:${myUid.slice(0,6)}] Invalid ICE candidate from ${fromPeerId.slice(0,6)}:`, e.message);
+        return;
+      }
 
+      const pc = peerConnections[fromPeerId];
       if (!pc || !pc.remoteDescription || !pc.remoteDescription.type) {
         if (!iceCandidateQueues[fromPeerId]) iceCandidateQueues[fromPeerId] = [];
         iceCandidateQueues[fromPeerId].push(candidate);

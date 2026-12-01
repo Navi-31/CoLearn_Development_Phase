@@ -30,12 +30,21 @@ var _ssIsPresenting = false;
 var _ssStartPending = false;
 var _ssFsTimer      = null;
 var _ssSessionGeneration = 0;
+var _ssRemoteStream = null;   // latest remote MediaStream received by viewer
+var _ssRemotePeerId = null;   // presenter UID for active remote stream
+var _ssRtdbSawActive = false; // whether RTDB active flag has been observed true
 
 /* ── Public: initScreenShare ─────────────────────────────────── */
 function initScreenShare(suiteId, userId, userName) {
+  if (_ssInitialised && _ssSuiteId && _ssSuiteId !== suiteId) {
+    cleanupScreenShare();
+  }
   _ssSuiteId     = suiteId;
   _ssUserId      = userId;
   _ssUserName    = userName;
+  _ssRemoteStream = null;
+  _ssRemotePeerId = null;
+  _ssRtdbSawActive = false;
   _ssInitialised = true;
   _listenForActiveSS();
   // Keep a receive-only connection open while this member is in the suite.
@@ -44,6 +53,14 @@ function initScreenShare(suiteId, userId, userName) {
   _ssJoinAsViewer();
   _initScreenShareFullscreenHandlers();
   console.info('[ScreenShare] Initialised — suite=' + suiteId + ' user=' + (userId ? userId.slice(0,6) : 'anon'));
+}
+
+/* ── Public: toggleScreenShare ───────────────────────────────── */
+function toggleScreenShare() {
+  if (_ssIsPresenting) {
+    return stopScreenShare();
+  }
+  return startScreenShare();
 }
 
 /* ── Public: startScreenShare ────────────────────────────────── */
@@ -76,7 +93,17 @@ async function startScreenShare() {
     console.info('[ScreenShare] Display media cancelled or denied.');
     return;
   }
-  console.info('[ScreenShare] ✅ Screen stream acquired.');
+  var vt = _ssStream.getVideoTracks()[0];
+  if (!vt || vt.readyState !== 'live') {
+    console.error('[ScreenShare] Acquired display stream has no live video track.');
+    MediaManager.stopStream(_ssStream);
+    _ssStream = null;
+    if (typeof showToast === 'function') {
+      showToast('main-toast', '📺 Screen capture did not provide a live video track.', 'dark');
+    }
+    return;
+  }
+  console.info('[ScreenShare] ✅ Screen stream acquired:', vt.label || 'screen', vt.readyState);
   if (!_ssStream.getAudioTracks().length && typeof showToast === 'function') {
     showToast('main-toast', '🔊 For shared tab audio, choose a browser tab and enable “Share tab audio” in the browser picker.', 'dark');
   }
@@ -89,13 +116,10 @@ async function startScreenShare() {
   // Install the browser-level stop handler immediately, while signaling is
   // still connecting, so stopping from Chrome's sharing indicator also
   // cancels an in-progress start cleanly.
-  var vt = _ssStream.getVideoTracks()[0];
-  if (vt) {
-    vt.onended = function() {
-      console.info('[ScreenShare] Native stream track ended — stopping share.');
-      stopScreenShare();
-    };
-  }
+  vt.onended = function() {
+    console.info('[ScreenShare] Native stream track ended — stopping share.');
+    stopScreenShare();
+  };
 
   // Show the local preview as soon as capture succeeds. Cloud metadata and
   // signaling can take longer, but must not delay the presenter's popup.
@@ -168,6 +192,9 @@ async function stopScreenShare() {
   // can be slow on a poor connection and should not leave a stale window up.
   var streamToStop = _ssStream;
   _ssStream = null;
+  _ssRemoteStream = null;
+  _ssRemotePeerId = null;
+  _ssRtdbSawActive = false;
   var roomToLeave = _ssRoom;
   _ssRoom = null;
   _ssShowOverlay(false);
@@ -275,9 +302,19 @@ async function cleanupScreenShare() {
     _ssRoom = null;
   }
 
+  _ssRemoteStream = null;
+  _ssRemotePeerId = null;
+  _ssRtdbSawActive = false;
   _ssShowOverlay(false);
   _ssUpdateIndicator(false);
   _ssInitialised = false;
+}
+
+function _ssHasLiveRemoteVideo() {
+  if (!_ssRemoteStream || typeof _ssRemoteStream.getVideoTracks !== 'function') return false;
+  return _ssRemoteStream.getVideoTracks().some(function(track) {
+    return track && track.readyState === 'live';
+  });
 }
 
 /* ── Internal: RTDB listener for active screen share ────────── */
@@ -287,20 +324,31 @@ function _listenForActiveSS() {
   }
 
   var ref = window.fsRtdb.ref('suites/' + _ssSuiteId + '/screenShare/active');
+  if (_ssRtdbListener) {
+    try { ref.off('value', _ssRtdbListener); } catch (_) {}
+    _ssRtdbListener = null;
+  }
 
   _ssRtdbListener = ref.on('value', function(snap) {
     var data = snap.val();
 
     if (data && data.presenterUid && data.presenterUid !== _ssUserId) {
       console.info('[ScreenShare] Active presenter detected:', data.presenterName);
+      _ssRtdbSawActive = true;
       _ssUpdateIndicator(true, data.presenterName, false);
       _ssShowOverlay(true, data.presenterName, false);
 
       _ssJoinAsViewer();
     } else if (!data && !_ssIsPresenting) {
-      console.info('[ScreenShare] Active share ended — hiding overlay.');
-      _ssUpdateIndicator(false);
-      _ssShowOverlay(false);
+      var shouldHide = _ssRtdbSawActive || !_ssHasLiveRemoteVideo();
+      _ssRtdbSawActive = false;
+      if (shouldHide) {
+        console.info('[ScreenShare] Active share ended — hiding overlay.');
+        _ssRemoteStream = null;
+        _ssRemotePeerId = null;
+        _ssUpdateIndicator(false);
+        _ssShowOverlay(false);
+      }
       // Stay connected as a passive receiver so a later share can be
       // negotiated immediately without waiting for another presence event.
     }
@@ -308,7 +356,19 @@ function _listenForActiveSS() {
 }
 
 function _ssJoinAsViewer() {
-  if (!_ssInitialised || _ssIsPresenting || _ssRoom || _ssJoinPromise) return _ssJoinPromise;
+  if (!_ssInitialised || _ssIsPresenting) return null;
+  if (_ssRoom) {
+    if (_ssRoom.signal && typeof _ssRoom.signal.isAlive === 'function' && !_ssRoom.signal.isAlive()) {
+      console.info('[ScreenShare] Passive viewer signaling disconnected — reconnecting…');
+      if (typeof _ssRoom.signal.ensureConnected === 'function') {
+        return _ssRoom.signal.ensureConnected().catch(function(err) {
+          console.warn('[ScreenShare] Viewer reconnect error:', err.message);
+        });
+      }
+    }
+    return Promise.resolve(_ssRoom);
+  }
+  if (_ssJoinPromise) return _ssJoinPromise;
   _ssJoinPromise = RoomManager.join({
     roomPath:    'suites/' + _ssSuiteId + '/screenSignaling',
     myUid:       _ssUserId,
@@ -317,7 +377,12 @@ function _ssJoinAsViewer() {
     receiveOnly: true,
     onTrack:     _ssOnTrack,
     onPeerLeft:  function(peerId) {
-      console.info('[ScreenShare] Presenter left:', peerId.slice(0,6));
+      console.info('[ScreenShare] Peer left screenSignaling:', peerId.slice(0,6));
+      if (_ssRemotePeerId && peerId !== _ssRemotePeerId) {
+        return;
+      }
+      _ssRemoteStream = null;
+      _ssRemotePeerId = null;
       _ssUpdateIndicator(false);
       _ssShowOverlay(false);
     },
@@ -334,30 +399,67 @@ function _ssJoinAsViewer() {
   return _ssJoinPromise;
 }
 
+function _ssAttachVideoStream(video, stream) {
+  if (!video || !stream) return;
+  video.muted = true;
+  video.autoplay = true;
+  video.playsInline = true;
+  if (video.srcObject !== stream) {
+    video.srcObject = stream;
+  }
+
+  var playRemote = function() {
+    if (!video.srcObject) return;
+    var p = video.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch(function(e) {
+        console.warn('[ScreenShare] Remote video play() blocked/failed:', e.name, e.message);
+        if (e.name === 'NotAllowedError') {
+          var resumeOnGesture = function() {
+            video.play().catch(function() {});
+          };
+          document.addEventListener('click', resumeOnGesture, { once: true });
+          document.addEventListener('keydown', resumeOnGesture, { once: true });
+        }
+      });
+    }
+  };
+
+  video.addEventListener('loadedmetadata', playRemote, { once: true });
+  stream.getVideoTracks().forEach(function(vTrack) {
+    if (vTrack.readyState === 'live' && vTrack.muted) {
+      vTrack.addEventListener('unmute', playRemote, { once: true });
+    }
+  });
+  playRemote();
+}
+
 /* ── Track received (viewer side) ────────────────────────────── */
-function _ssOnTrack(peerId, stream) {
-  console.log('[ScreenRTC] remote screen track peer=' + peerId);
+function _ssOnTrack(peerId, stream, track) {
+  console.log('[ScreenRTC] remote screen track peer=' + peerId + ' kind=' + (track ? track.kind : 'unknown'));
   console.info('[ScreenShare] ✅ Screen stream received from', peerId.slice(0,6));
+  _ssRemoteStream = stream;
+  _ssRemotePeerId = peerId;
+
+  if (track && track.kind === 'video' && !track._ssEndedHooked) {
+    track._ssEndedHooked = true;
+    track.addEventListener('ended', function() {
+      console.info('[ScreenShare] Remote video track ended from', peerId.slice(0,6));
+      if (_ssRemotePeerId === peerId && !_ssIsPresenting) {
+        _ssRemoteStream = null;
+        _ssRemotePeerId = null;
+        _ssUpdateIndicator(false);
+        _ssShowOverlay(false);
+      }
+    });
+  }
+
   // The track is authoritative; show it even if RTDB presence was delayed or
   // unavailable for this viewer.
   if (!_ssIsPresenting) _ssShowOverlay(true, null, false);
   var video = document.getElementById('screen-share-video');
   if (video) {
-    video.muted = true;
-    if (video.srcObject !== stream) {
-      video.srcObject = stream;
-    }
-    var playRemote = function() {
-      video.play().catch(function(e) {
-        console.warn('[ScreenShare] Autoplay error:', e.name);
-      });
-    };
-    if (stream.getVideoTracks().some(function(track) { return track.readyState === 'live' && track.muted; })) {
-      stream.getVideoTracks().forEach(function(track) {
-        track.addEventListener('unmute', playRemote, { once: true });
-      });
-    }
-    playRemote();
+    _ssAttachVideoStream(video, stream);
   }
 
   // Keep shared tab/system audio separate from the muted preview video so
@@ -432,6 +534,8 @@ function _ssShowOverlay(show, presenterName, isOwner) {
       video.muted = true;
       video.srcObject = _ssStream;
       video.play().catch(function() {});
+    } else if (video && !isOwner && _ssRemoteStream) {
+      _ssAttachVideoStream(video, _ssRemoteStream);
     }
   } else {
     var video = document.getElementById('screen-share-video');
@@ -617,6 +721,7 @@ function _ssUpdateBtn(active) {
 window.initScreenShare               = initScreenShare;
 window.startScreenShare              = startScreenShare;
 window.stopScreenShare               = stopScreenShare;
+window.toggleScreenShare             = toggleScreenShare;
 window.cleanupScreenShare            = cleanupScreenShare;
 window.toggleScreenShareFullscreen   = toggleScreenShareFullscreen;
 window.setMediaOverlayMode = setMediaOverlayMode;
