@@ -514,10 +514,12 @@ body {
 .media-overlay.media-minimized #vc-grid { padding: 4px !important; }
 .media-overlay.media-minimized#video-call-overlay .media-window-header > div:last-child button span:last-child { display: none; }
 .media-overlay.media-minimized#video-call-overlay .media-window-header > div:last-child button { padding-left: 0.4rem !important; padding-right: 0.4rem !important; }
-.media-overlay.media-minimized #screen-share-header { min-height: 42px !important; padding: 0.3rem 0.45rem !important; }
-.media-overlay.media-minimized #screen-share-header > div:first-child { gap: 0.3rem !important; }
-.media-overlay.media-minimized #screen-share-header > div:first-child .material-symbols-outlined { font-size: 1rem !important; }
-.media-overlay.media-minimized #screen-share-header > div:first-child span:last-child { font-size: 0.72rem !important; }
+.media-overlay.media-minimized #screen-share-header { min-height: 42px !important; padding: 0.35rem 0.55rem !important; gap: 0.45rem !important; }
+.media-overlay.media-minimized #screen-share-header > div:first-child { gap: 0.4rem !important; min-width: 0; flex: 1; }
+.media-overlay.media-minimized #screen-share-header .ss-header-icon-badge { width: 24px !important; height: 24px !important; border-radius: 6px !important; }
+.media-overlay.media-minimized #screen-share-header > div:first-child .material-symbols-outlined { font-size: 0.95rem !important; }
+.media-overlay.media-minimized #screen-share-header #ss-presenter-name { font-size: 0.75rem !important; display: block !important; }
+#ws-screen-share-pill.visible { display: inline-flex !important; }
 .media-overlay.media-minimized #screen-share-header button { padding: 0.25rem 0.4rem !important; font-size: 0.68rem !important; }
 .media-overlay.media-minimized #screen-share-header button span:last-child { display: none; }
 .media-overlay.media-minimized #screen-share-header #btn-stop-screen-share { display: none !important; }

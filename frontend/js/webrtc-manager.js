@@ -472,9 +472,10 @@ const SignalManager = (function () {
    *
    * @param {string} basePath  Path, e.g. 'suites/{id}/videoSignaling'
    * @param {string} myUid     Current user's UID
+   * @param {string} [myName]  Current user's display name
    * @returns {Object}         Signal manager instance
    */
-  function create(basePath, myUid) {
+  function create(basePath, myUid, myName) {
     const peerJoinedCallbacks = [];
     const peerLeftCallbacks   = [];
     const offerCallbacks      = [];
@@ -577,6 +578,7 @@ const SignalManager = (function () {
           // video call and a screen share active at the same time.
           roomId: basePath,
           uid: myUid,
+          name: (typeof myName === 'string' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(myName.trim())) ? myName.trim() : '',
         });
 
         // Flush any queued messages
@@ -606,7 +608,10 @@ const SignalManager = (function () {
           } else if (type === 'peer-joined') {
             const peerId = uid;
             if (peerId && peerId !== myUid) {
-              const peerData = { uid: peerId, online: true };
+              const peerName = (typeof msg.name === 'string' && msg.name.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(msg.name.trim()))
+                ? msg.name.trim()
+                : (knownPeers[peerId] && knownPeers[peerId].name ? knownPeers[peerId].name : '');
+              const peerData = { uid: peerId, name: peerName, online: true };
               knownPeers[peerId] = peerData;
               peerJoinedCallbacks.forEach(cb => {
                 try { cb(peerId, peerData); } catch (err) { console.error('[SignalManager] peerJoined callback error:', err); }
@@ -796,6 +801,11 @@ const SignalManager = (function () {
       return { ...knownPeers };
     }
 
+    /** Synchronously read a known peer's display name if available */
+    function getPeerName(peerId) {
+      return (peerId && knownPeers[peerId] && knownPeers[peerId].name) ? knownPeers[peerId].name : '';
+    }
+
     /** Clean up callbacks and close WS */
     function cleanup() {
       manuallyClosed = true;
@@ -831,7 +841,7 @@ const SignalManager = (function () {
       isAlive, ensureConnected,
       onPeerJoined, onPeerLeft,
       onOffer, onAnswer, onIceCandidate,
-      getPresence,
+      getPresence, getPeerName,
       cleanup,
     };
   }
@@ -1377,7 +1387,7 @@ const RoomManager = (function () {
     console.log(`[VideoDebug] currentUid=${myUid}`);
     console.log(`[VideoDebug] signaling path=${roomPath}`);
 
-    const signal = SignalManager.create(roomPath, myUid);
+    const signal = SignalManager.create(roomPath, myUid, myName);
 
     const pcm = PeerConnectionManager.create({
       myUid,

@@ -33,6 +33,92 @@ var _ssSessionGeneration = 0;
 var _ssRemoteStream = null;   // latest remote MediaStream received by viewer
 var _ssRemotePeerId = null;   // presenter UID for active remote stream
 var _ssRtdbSawActive = false; // whether RTDB active flag has been observed true
+var _ssPresenterUid = null;   // authoritative presenter UID for active session
+var _ssPresenterName = null;  // authoritative presenter display name for active session
+
+function _ssSanitizeDisplayName(rawName, peerId) {
+  if (typeof rawName !== 'string') return '';
+  var trimmed = rawName.trim();
+  if (!trimmed) return '';
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) return '';
+  if (peerId && trimmed === peerId) return '';
+  if (_ssUserId && trimmed === _ssUserId) return '';
+  var lower = trimmed.toLowerCase();
+  if (lower === 'unknown' || lower === 'member' || lower === 'user' || lower === 'suite participant') return '';
+  return trimmed;
+}
+
+function _ssResolveSelfName(rawName) {
+  var u = window.AppState && window.AppState.currentUser;
+  var candidates = [rawName, u && u.name, u && u.displayName, u && u.username];
+  for (var i = 0; i < candidates.length; i++) {
+    var clean = _ssSanitizeDisplayName(candidates[i], _ssUserId);
+    if (clean) return clean;
+  }
+  return 'Host';
+}
+
+function _ssIsKnownSuiteMember(uid) {
+  if (!uid) return false;
+  var suite = window.AppState && window.AppState.currentSuite;
+  var lists = [
+    suite && Array.isArray(suite.members) ? suite.members : null,
+    Array.isArray(window._cachedWorkspaceMembers) ? window._cachedWorkspaceMembers : null,
+  ];
+  var hasMemberList = false;
+  for (var i = 0; i < lists.length; i++) {
+    var list = lists[i];
+    if (list && list.length > 0) {
+      hasMemberList = true;
+      for (var j = 0; j < list.length; j++) {
+        var m = list[j];
+        if (m && (m.uid === uid || m.id === uid)) return true;
+      }
+    }
+  }
+  if (suite && (suite.ownerUid === uid || suite.hostUid === uid)) return true;
+  if (suite && Array.isArray(suite.memberUids) && suite.memberUids.length > 0) {
+    return suite.memberUids.includes(uid);
+  }
+  // If member directory has not finished loading yet, allow signaling peer validation
+  return !hasMemberList;
+}
+
+function _ssResolvePresenterName(peerId, candidateName) {
+  if (peerId && _ssUserId && peerId === _ssUserId) {
+    return _ssResolveSelfName(_ssUserName);
+  }
+  var selfClean = _ssSanitizeDisplayName(_ssUserName, _ssUserId);
+  var suite = window.AppState && window.AppState.currentSuite;
+  var memberLists = [
+    suite && Array.isArray(suite.members) ? suite.members : null,
+    Array.isArray(window._cachedWorkspaceMembers) ? window._cachedWorkspaceMembers : null,
+  ];
+  for (var i = 0; i < memberLists.length; i++) {
+    var list = memberLists[i];
+    if (!list) continue;
+    for (var j = 0; j < list.length; j++) {
+      var m = list[j];
+      if (m && (m.uid === peerId || m.id === peerId)) {
+        var memberName = _ssSanitizeDisplayName(m.name || m.displayName || m.username, peerId);
+        if (memberName) return memberName;
+      }
+    }
+  }
+  if (window._suitePresenceMap && peerId && window._suitePresenceMap[peerId]) {
+    var presName = _ssSanitizeDisplayName(window._suitePresenceMap[peerId].name, peerId);
+    if (presName) return presName;
+  }
+  if (_ssRoom && _ssRoom.signal && typeof _ssRoom.signal.getPeerName === 'function' && peerId) {
+    var sigName = _ssSanitizeDisplayName(_ssRoom.signal.getPeerName(peerId), peerId);
+    if (sigName) return sigName;
+  }
+  var fallback = _ssSanitizeDisplayName(candidateName, peerId);
+  if (fallback && (!selfClean || fallback !== selfClean || !peerId)) {
+    return fallback;
+  }
+  return 'Suite Participant';
+}
 
 /* ── Public: initScreenShare ─────────────────────────────────── */
 function initScreenShare(suiteId, userId, userName) {
@@ -41,10 +127,12 @@ function initScreenShare(suiteId, userId, userName) {
   }
   _ssSuiteId     = suiteId;
   _ssUserId      = userId;
-  _ssUserName    = userName;
+  _ssUserName    = _ssResolveSelfName(userName);
   _ssRemoteStream = null;
   _ssRemotePeerId = null;
   _ssRtdbSawActive = false;
+  _ssPresenterUid = null;
+  _ssPresenterName = null;
   _ssInitialised = true;
   _listenForActiveSS();
   // Keep a receive-only connection open while this member is in the suite.
@@ -110,6 +198,8 @@ async function startScreenShare() {
 
   _ssIsPresenting = true;
   _ssStartPending = true;
+  _ssPresenterUid = _ssUserId;
+  _ssPresenterName = _ssResolveSelfName(_ssUserName);
   var sessionGeneration = ++_ssSessionGeneration;
   _ssUpdateBtn(true);
 
@@ -195,6 +285,8 @@ async function stopScreenShare() {
   _ssRemoteStream = null;
   _ssRemotePeerId = null;
   _ssRtdbSawActive = false;
+  _ssPresenterUid = null;
+  _ssPresenterName = null;
   var roomToLeave = _ssRoom;
   _ssRoom = null;
   _ssShowOverlay(false);
@@ -305,6 +397,8 @@ async function cleanupScreenShare() {
   _ssRemoteStream = null;
   _ssRemotePeerId = null;
   _ssRtdbSawActive = false;
+  _ssPresenterUid = null;
+  _ssPresenterName = null;
   _ssShowOverlay(false);
   _ssUpdateIndicator(false);
   _ssInitialised = false;
@@ -333,10 +427,23 @@ function _listenForActiveSS() {
     var data = snap.val();
 
     if (data && data.presenterUid && data.presenterUid !== _ssUserId) {
-      console.info('[ScreenShare] Active presenter detected:', data.presenterName);
+      if (!_ssIsKnownSuiteMember(data.presenterUid)) {
+        console.warn('[ScreenShare] Ignoring active-share metadata from non-member UID.');
+        return;
+      }
+      var resolvedName = _ssResolvePresenterName(data.presenterUid, data.presenterName);
+      console.info('[ScreenShare] Active presenter detected:', resolvedName);
       _ssRtdbSawActive = true;
-      _ssUpdateIndicator(true, data.presenterName, false);
-      _ssShowOverlay(true, data.presenterName, false);
+      _ssPresenterUid = data.presenterUid;
+      _ssPresenterName = resolvedName;
+
+      var overlay = document.getElementById('screen-share-overlay');
+      if (overlay && overlay.classList.contains('hidden')) {
+        _ssShowOverlay(true, resolvedName, false);
+      } else {
+        // Update header identity without touching the active video element
+        _ssUpdateIndicator(true, resolvedName, false);
+      }
 
       _ssJoinAsViewer();
     } else if (!data && !_ssIsPresenting) {
@@ -346,6 +453,8 @@ function _listenForActiveSS() {
         console.info('[ScreenShare] Active share ended — hiding overlay.');
         _ssRemoteStream = null;
         _ssRemotePeerId = null;
+        _ssPresenterUid = null;
+        _ssPresenterName = null;
         _ssUpdateIndicator(false);
         _ssShowOverlay(false);
       }
@@ -378,11 +487,13 @@ function _ssJoinAsViewer() {
     onTrack:     _ssOnTrack,
     onPeerLeft:  function(peerId) {
       console.info('[ScreenShare] Peer left screenSignaling:', peerId.slice(0,6));
-      if (_ssRemotePeerId && peerId !== _ssRemotePeerId) {
+      if (_ssRemotePeerId && peerId !== _ssRemotePeerId && peerId !== _ssPresenterUid) {
         return;
       }
       _ssRemoteStream = null;
       _ssRemotePeerId = null;
+      _ssPresenterUid = null;
+      _ssPresenterName = null;
       _ssUpdateIndicator(false);
       _ssShowOverlay(false);
     },
@@ -438,8 +549,14 @@ function _ssAttachVideoStream(video, stream) {
 function _ssOnTrack(peerId, stream, track) {
   console.log('[ScreenRTC] remote screen track peer=' + peerId + ' kind=' + (track ? track.kind : 'unknown'));
   console.info('[ScreenShare] ✅ Screen stream received from', peerId.slice(0,6));
+  var resolvedName = _ssResolvePresenterName(
+    peerId,
+    (_ssPresenterUid === peerId) ? _ssPresenterName : null
+  );
   _ssRemoteStream = stream;
   _ssRemotePeerId = peerId;
+  _ssPresenterUid = peerId;
+  _ssPresenterName = resolvedName;
 
   if (track && track.kind === 'video' && !track._ssEndedHooked) {
     track._ssEndedHooked = true;
@@ -448,6 +565,8 @@ function _ssOnTrack(peerId, stream, track) {
       if (_ssRemotePeerId === peerId && !_ssIsPresenting) {
         _ssRemoteStream = null;
         _ssRemotePeerId = null;
+        _ssPresenterUid = null;
+        _ssPresenterName = null;
         _ssUpdateIndicator(false);
         _ssShowOverlay(false);
       }
@@ -456,7 +575,7 @@ function _ssOnTrack(peerId, stream, track) {
 
   // The track is authoritative; show it even if RTDB presence was delayed or
   // unavailable for this viewer.
-  if (!_ssIsPresenting) _ssShowOverlay(true, null, false);
+  if (!_ssIsPresenting) _ssShowOverlay(true, resolvedName, false);
   var video = document.getElementById('screen-share-video');
   if (video) {
     _ssAttachVideoStream(video, stream);
@@ -492,24 +611,37 @@ function _ssUpdateIndicator(show, presenterName, isOwner) {
   var textEl = document.getElementById('ws-ss-indicator-text');
   var nameEl = document.getElementById('ss-presenter-name');
 
-  var text = '';
-  if (isOwner) {
-    text = 'You are sharing your screen';
-  } else if (presenterName) {
-    text = presenterName + ' is sharing their screen';
-  } else {
-    text = 'Screen sharing is active';
+  var displayName = '';
+  if (!isOwner) {
+    displayName = _ssSanitizeDisplayName(presenterName, _ssPresenterUid || _ssRemotePeerId) ||
+                  _ssSanitizeDisplayName(_ssPresenterName, _ssPresenterUid || _ssRemotePeerId);
   }
 
-  if (nameEl && show) {
+  var text = '';
+  if (!show) {
+    text = 'Screen Share';
+  } else if (isOwner) {
+    text = 'You are sharing your screen';
+  } else if (displayName) {
+    text = 'Screen shared by ' + displayName;
+  } else {
+    text = 'Screen shared by Suite Participant';
+  }
+
+  if (nameEl) {
     nameEl.textContent = text;
+    nameEl.title = text;
   }
 
   if (pill) {
     if (show) {
       if (textEl) textEl.textContent = text;
+      pill.title = text;
+      pill.style.display = 'inline-flex';
       pill.classList.add('visible');
     } else {
+      if (textEl) textEl.textContent = 'Sharing';
+      pill.style.display = 'none';
       pill.classList.remove('visible');
     }
   }

@@ -647,12 +647,21 @@ const wss = new WebSocketServer({
 });
 
 const videoRooms = new Map();
+const videoRoomNames = new Map();
+
+function sanitizePeerDisplayName(rawName) {
+  if (typeof rawName !== 'string') return '';
+  const trimmed = rawName.trim();
+  if (!trimmed || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) return '';
+  return trimmed.slice(0, 80);
+}
 
 wss.on('connection', (ws) => {
   console.log('[WS] Video signaling client connected');
 
   let roomId = null;
   let uid = null;
+  let displayName = '';
 
   ws.on('message', (raw) => {
     try {
@@ -668,6 +677,7 @@ wss.on('connection', (ws) => {
       if (message.type === 'join') {
         roomId = String(message.roomId || '');
         uid = String(message.uid || '');
+        displayName = sanitizePeerDisplayName(message.name);
 
         if (!roomId || !uid) {
           ws.close(1008, 'roomId and uid required');
@@ -677,8 +687,12 @@ wss.on('connection', (ws) => {
         if (!videoRooms.has(roomId)) {
           videoRooms.set(roomId, new Map());
         }
+        if (!videoRoomNames.has(roomId)) {
+          videoRoomNames.set(roomId, new Map());
+        }
 
         const room = videoRooms.get(roomId);
+        const roomNames = videoRoomNames.get(roomId);
         const existingWs = room.get(uid);
         if (existingWs && existingWs !== ws) {
           try { existingWs.close(1000, 'replaced'); } catch (_) {}
@@ -691,16 +705,23 @@ wss.on('connection', (ws) => {
             ws.send(JSON.stringify({
               type: 'peer-joined',
               uid: peerUid,
+              name: roomNames.get(peerUid) || '',
             }));
 
             peerWs.send(JSON.stringify({
               type: 'peer-joined',
               uid,
+              name: displayName,
             }));
           }
         }
 
         room.set(uid, ws);
+        if (displayName) {
+          roomNames.set(uid, displayName);
+        } else {
+          roomNames.delete(uid);
+        }
 
         console.log(`[WS] ${uid.slice(0, 8)} joined room ${roomId}`);
         ws.send(JSON.stringify({ type: 'joined', roomId }));
@@ -737,6 +758,8 @@ wss.on('connection', (ws) => {
 
     if (room && room.get(uid) === ws) {
       room.delete(uid);
+      const roomNames = videoRoomNames.get(roomId);
+      if (roomNames) roomNames.delete(uid);
 
       for (const peerWs of room.values()) {
         if (peerWs.readyState === 1) {
@@ -749,6 +772,7 @@ wss.on('connection', (ws) => {
 
       if (room.size === 0) {
         videoRooms.delete(roomId);
+        videoRoomNames.delete(roomId);
       }
     }
 
