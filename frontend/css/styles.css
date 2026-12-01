@@ -456,6 +456,17 @@ body {
   background: rgba(15, 23, 42, 0.96);
   display: flex;
   flex-direction: column;
+  transition: width 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+              height 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+              top 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+              left 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+              right 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+              border-radius 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+              box-shadow 0.22s ease,
+              opacity 0.18s ease;
+}
+.media-overlay.media-dragging {
+  transition: none !important;
 }
 .media-overlay.hidden {
   display: none !important;
@@ -464,14 +475,16 @@ body {
 /* Media overlays open as compact, draggable picture-in-picture windows. */
 .media-overlay.media-floating {
   inset: auto !important;
-  top: var(--media-top, 20px) !important;
+  top: var(--media-top, 64px) !important;
   right: var(--media-right, 20px) !important;
   bottom: auto !important;
   left: var(--media-left, auto) !important;
   width: min(560px, calc(100vw - 32px));
-  height: min(360px, calc(100vh - 32px));
-  min-width: 280px;
-  min-height: 190px;
+  height: min(360px, calc(100vh - 112px));
+  min-width: 300px;
+  min-height: 200px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 88px);
   border: 1px solid rgba(255, 255, 255, 0.22);
   border-radius: 14px;
   overflow: hidden;
@@ -483,13 +496,15 @@ body {
   inset: 0 !important;
   width: 100vw;
   height: 100vh;
+  max-width: none;
+  max-height: none;
   border: 0;
   border-radius: 0;
   resize: none;
 }
 .media-overlay.media-minimized {
   inset: auto !important;
-  top: var(--media-top, 20px) !important;
+  top: var(--media-top, 64px) !important;
   right: var(--media-right, 20px) !important;
   bottom: auto !important;
   left: var(--media-left, auto) !important;
@@ -504,6 +519,27 @@ body {
   box-shadow: 0 16px 48px rgba(15, 23, 42, 0.45);
   background: #080b12 !important;
 }
+/* Genuine compact floating bar for minimized screen sharing (keeps live stream active) */
+#screen-share-overlay.media-minimized {
+  flex-direction: row !important;
+  align-items: center !important;
+  width: auto !important;
+  min-width: 240px !important;
+  max-width: min(360px, calc(100vw - 24px)) !important;
+  height: 50px !important;
+  min-height: 50px !important;
+  max-height: 50px !important;
+  padding: 0 8px 0 6px !important;
+  border-radius: 12px !important;
+  border: 1.5px solid #0247AE !important;
+  background: #FFFFFF !important;
+  box-shadow: 0 8px 24px rgba(2, 71, 174, 0.18), 0 2px 8px rgba(45, 67, 88, 0.1) !important;
+  cursor: pointer !important;
+}
+#screen-share-overlay.media-minimized:hover {
+  box-shadow: 0 10px 28px rgba(2, 71, 174, 0.26), 0 4px 12px rgba(45, 67, 88, 0.14) !important;
+  border-color: #023685 !important;
+}
 .media-window-header { cursor: grab; touch-action: none; user-select: none; }
 .media-window-header:active { cursor: grabbing; }
 .media-overlay.media-floating #vc-grid { padding: 10px 10px 16px !important; }
@@ -514,16 +550,61 @@ body {
 .media-overlay.media-minimized #vc-grid { padding: 4px !important; }
 .media-overlay.media-minimized#video-call-overlay .media-window-header > div:last-child button span:last-child { display: none; }
 .media-overlay.media-minimized#video-call-overlay .media-window-header > div:last-child button { padding-left: 0.4rem !important; padding-right: 0.4rem !important; }
-.media-overlay.media-minimized #screen-share-header { min-height: 42px !important; padding: 0.35rem 0.55rem !important; gap: 0.45rem !important; }
-.media-overlay.media-minimized #screen-share-header > div:first-child { gap: 0.4rem !important; min-width: 0; flex: 1; }
-.media-overlay.media-minimized #screen-share-header .ss-header-icon-badge { width: 24px !important; height: 24px !important; border-radius: 6px !important; }
-.media-overlay.media-minimized #screen-share-header > div:first-child .material-symbols-outlined { font-size: 0.95rem !important; }
-.media-overlay.media-minimized #screen-share-header #ss-presenter-name { font-size: 0.75rem !important; display: block !important; }
+.media-overlay.media-minimized #screen-share-header {
+  flex: 1 !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  background: transparent !important;
+  border-bottom: none !important;
+  padding: 0 !important;
+  gap: 0.4rem !important;
+}
+.media-overlay.media-minimized #screen-share-header > div:first-child { gap: 0.45rem !important; min-width: 0; flex: 1; }
+.media-overlay.media-minimized #screen-share-header .ss-header-icon-badge {
+  width: 26px !important;
+  height: 26px !important;
+  border-radius: 7px !important;
+  background: #EBF8FF !important;
+  border-color: #BEE3F8 !important;
+  color: #0247AE !important;
+}
+.media-overlay.media-minimized #screen-share-header > div:first-child .material-symbols-outlined { font-size: 1rem !important; }
+.media-overlay.media-minimized #screen-share-header #ss-presenter-name {
+  font-size: 0.78rem !important;
+  font-weight: 700 !important;
+  color: #2C2C2C !important;
+  display: block !important;
+}
 #ws-screen-share-pill.visible { display: inline-flex !important; }
-.media-overlay.media-minimized #screen-share-header button { padding: 0.25rem 0.4rem !important; font-size: 0.68rem !important; }
+.media-overlay.media-minimized #screen-share-header button {
+  padding: 0.28rem 0.42rem !important;
+  font-size: 0.7rem !important;
+  background: #F6F3F2 !important;
+  border-color: #E1DFE2 !important;
+  color: #0247AE !important;
+}
+.media-overlay.media-minimized #screen-share-header button:hover {
+  background: #EBF8FF !important;
+}
 .media-overlay.media-minimized #screen-share-header button span:last-child { display: none; }
+.media-overlay.media-minimized #screen-share-header #btn-fullscreen-screen-share { display: none !important; }
 .media-overlay.media-minimized #screen-share-header #btn-stop-screen-share { display: none !important; }
-.media-overlay.media-minimized #screen-share-video { object-fit: contain; }
+.media-overlay.media-minimized #screen-share-video-wrap {
+  order: -1;
+  flex: 0 0 56px !important;
+  width: 56px !important;
+  height: 36px !important;
+  padding: 0 !important;
+  margin-right: 8px;
+  border-radius: 6px;
+  border: 1px solid #E1DFE2;
+  background: #0f172a !important;
+}
+.media-overlay.media-minimized #screen-share-video { object-fit: cover !important; }
+.media-overlay.media-minimized #ss-self-preview-message { display: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .media-overlay { transition: none !important; }
+}
 .media-self-expanded > div:last-child #screen-share-video { display: none !important; }
 .media-self-expanded #ss-self-preview-message { display: flex !important; }
 .media-self-expanded > div:last-child { padding: 1.5rem !important; }
@@ -531,16 +612,24 @@ body {
 #ss-self-preview-message .material-symbols-outlined { font-size: 3rem; color: #60a5fa; }
 @media (max-width: 600px) {
   .media-overlay.media-floating {
-    top: var(--media-top, 10px) !important;
+    top: var(--media-top, 58px) !important;
     right: var(--media-right, 10px) !important;
     width: calc(100vw - 20px);
-    height: min(280px, calc(100vh - 20px));
+    height: min(280px, calc(100vh - 130px));
   }
   .media-overlay.media-minimized {
-    top: var(--media-top, 10px) !important;
+    top: var(--media-top, 58px) !important;
     right: var(--media-right, 10px) !important;
     width: min(340px, calc(100vw - 20px));
-    height: min(220px, calc(100vh - 20px));
+    height: min(220px, calc(100vh - 130px));
+  }
+  #screen-share-overlay.media-minimized {
+    width: auto !important;
+    min-width: 210px !important;
+    max-width: calc(100vw - 20px) !important;
+    height: 48px !important;
+    min-height: 48px !important;
+    max-height: 48px !important;
   }
 }
 

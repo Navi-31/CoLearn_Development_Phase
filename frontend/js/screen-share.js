@@ -692,13 +692,70 @@ function toggleScreenShareFullscreen() {
   setMediaOverlayMode(overlay.id, isExpanded ? 'floating' : 'expanded');
 }
 
+function _clampMediaOverlayToViewport(overlay) {
+  if (!overlay || overlay.classList.contains('hidden')) return;
+  if (!overlay.classList.contains('media-floating') && !overlay.classList.contains('media-minimized')) return;
+  var rect = overlay.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+
+  var marginX = 8;
+  var minTop = Math.min(58, Math.max(8, window.innerHeight - rect.height - 8));
+  var maxLeft = Math.max(marginX, window.innerWidth - rect.width - marginX);
+  var maxTop = Math.max(minTop, window.innerHeight - rect.height - 12);
+
+  if (overlay.style.getPropertyValue('--media-left') && overlay.style.getPropertyValue('--media-left') !== 'auto') {
+    var curLeft = parseFloat(overlay.style.getPropertyValue('--media-left')) || rect.left;
+    var clampedLeft = Math.max(marginX, Math.min(maxLeft, curLeft));
+    overlay.style.setProperty('--media-left', clampedLeft + 'px');
+  }
+  if (overlay.style.getPropertyValue('--media-top')) {
+    var curTop = parseFloat(overlay.style.getPropertyValue('--media-top')) || rect.top;
+    var clampedTop = Math.max(minTop, Math.min(maxTop, curTop));
+    overlay.style.setProperty('--media-top', clampedTop + 'px');
+  }
+}
+
 function setMediaOverlayMode(overlayId, mode) {
   var overlay = document.getElementById(overlayId);
   if (!overlay) return;
+
+  var wasMinimized = overlay.classList.contains('media-minimized');
+  var wasExpanded  = overlay.classList.contains('media-expanded');
+  var wasFloating  = overlay.classList.contains('media-floating');
+
+  if (mode === 'minimized' && !wasMinimized) {
+    overlay.dataset.prevMode = wasExpanded ? 'expanded' : 'floating';
+    if (wasFloating) {
+      if (overlay.style.width) overlay.dataset.savedWidth = overlay.style.width;
+      if (overlay.style.height) overlay.dataset.savedHeight = overlay.style.height;
+    }
+    overlay.style.width = '';
+    overlay.style.height = '';
+  } else if (mode === 'expanded') {
+    if (wasFloating) {
+      if (overlay.style.width) overlay.dataset.savedWidth = overlay.style.width;
+      if (overlay.style.height) overlay.dataset.savedHeight = overlay.style.height;
+    }
+    overlay.style.width = '';
+    overlay.style.height = '';
+  } else if (mode === 'floating') {
+    if (overlay.dataset.savedWidth) overlay.style.width = overlay.dataset.savedWidth;
+    if (overlay.dataset.savedHeight) overlay.style.height = overlay.dataset.savedHeight;
+  }
+
   overlay.classList.toggle('media-floating', mode === 'floating');
   overlay.classList.toggle('media-expanded', mode === 'expanded');
   overlay.classList.toggle('media-minimized', mode === 'minimized');
   overlay.classList.toggle('media-self-expanded', mode === 'expanded' && overlayId === 'screen-share-overlay' && _ssIsPresenting);
+
+  if (overlayId === 'screen-share-overlay') {
+    overlay.title = mode === 'minimized' ? 'Click to restore screen share' : '';
+    var video = document.getElementById('screen-share-video');
+    if (video && video.srcObject && video.paused) {
+      video.play().catch(function() {});
+    }
+  }
+
   var screenButton = document.getElementById('btn-fullscreen-screen-share');
   if (overlayId === 'screen-share-overlay' && screenButton) {
     screenButton.innerHTML = mode === 'expanded'
@@ -717,16 +774,27 @@ function setMediaOverlayMode(overlayId, mode) {
   if (minimizeButton) {
     var isMinimized = mode === 'minimized';
     minimizeButton.innerHTML = isMinimized
-      ? '<span class="material-symbols-outlined text-sm">picture_in_picture</span><span>Restore</span>'
+      ? '<span class="material-symbols-outlined text-sm">open_in_full</span><span>Restore</span>'
       : '<span class="material-symbols-outlined text-sm">close_fullscreen</span><span>Minimize</span>';
-    minimizeButton.title = isMinimized ? 'Restore preview size' : 'Minimize to compact preview';
+    minimizeButton.title = isMinimized ? 'Restore screen share window' : 'Minimize to compact preview';
+  }
+
+  if (mode === 'floating' || mode === 'minimized') {
+    requestAnimationFrame(function() {
+      _clampMediaOverlayToViewport(overlay);
+    });
   }
 }
 
 function minimizeMediaOverlay(overlayId) {
   var overlay = document.getElementById(overlayId);
   if (!overlay) return;
-  setMediaOverlayMode(overlayId, overlay.classList.contains('media-minimized') ? 'floating' : 'minimized');
+  if (overlay.classList.contains('media-minimized')) {
+    var restoreMode = overlay.dataset.prevMode === 'expanded' ? 'expanded' : 'floating';
+    setMediaOverlayMode(overlayId, restoreMode);
+  } else {
+    setMediaOverlayMode(overlayId, 'minimized');
+  }
 }
 
 function _initDraggableMediaWindows() {
@@ -734,23 +802,52 @@ function _initDraggableMediaWindows() {
     var handle = overlay.querySelector('[data-drag-handle]');
     if (!handle || handle.dataset.dragReady) return;
     handle.dataset.dragReady = 'true';
+
+    // Allow clicking anywhere on the minimized screen-share pill to restore it
+    if (!overlay.dataset.restoreClickReady) {
+      overlay.dataset.restoreClickReady = 'true';
+      overlay.addEventListener('click', function(event) {
+        if (!overlay.classList.contains('media-minimized')) return;
+        if (event.target.closest('button')) return;
+        if (overlay.dataset.justDragged === '1') {
+          overlay.dataset.justDragged = '0';
+          return;
+        }
+        minimizeMediaOverlay(overlay.id);
+      });
+    }
+
     handle.addEventListener('pointerdown', function(event) {
       if (event.target.closest('button') ||
           (!overlay.classList.contains('media-floating') && !overlay.classList.contains('media-minimized'))) return;
       var rect = overlay.getBoundingClientRect();
+      var startX = event.clientX;
+      var startY = event.clientY;
       var offsetX = event.clientX - rect.left;
       var offsetY = event.clientY - rect.top;
+      var moved = false;
+      overlay.classList.add('media-dragging');
       overlay.style.setProperty('--media-left', rect.left + 'px');
       overlay.style.setProperty('--media-top', rect.top + 'px');
       overlay.style.setProperty('--media-right', 'auto');
       try { handle.setPointerCapture(event.pointerId); } catch (_) {}
       function move(moveEvent) {
-        var maxLeft = Math.max(0, window.innerWidth - overlay.offsetWidth);
-        var maxTop = Math.max(0, window.innerHeight - overlay.offsetHeight);
-        overlay.style.setProperty('--media-left', Math.max(0, Math.min(maxLeft, moveEvent.clientX - offsetX)) + 'px');
-        overlay.style.setProperty('--media-top', Math.max(0, Math.min(maxTop, moveEvent.clientY - offsetY)) + 'px');
+        if (Math.abs(moveEvent.clientX - startX) > 4 || Math.abs(moveEvent.clientY - startY) > 4) {
+          moved = true;
+        }
+        var maxLeft = Math.max(8, window.innerWidth - overlay.offsetWidth - 8);
+        var minTop = Math.min(58, Math.max(8, window.innerHeight - overlay.offsetHeight - 8));
+        var maxTop = Math.max(minTop, window.innerHeight - overlay.offsetHeight - 12);
+        overlay.style.setProperty('--media-left', Math.max(8, Math.min(maxLeft, moveEvent.clientX - offsetX)) + 'px');
+        overlay.style.setProperty('--media-top', Math.max(minTop, Math.min(maxTop, moveEvent.clientY - offsetY)) + 'px');
       }
       function end() {
+        overlay.classList.remove('media-dragging');
+        if (moved) {
+          overlay.dataset.justDragged = '1';
+          setTimeout(function() { overlay.dataset.justDragged = '0'; }, 80);
+        }
+        _clampMediaOverlayToViewport(overlay);
         handle.removeEventListener('pointermove', move);
         handle.removeEventListener('pointerup', end);
         handle.removeEventListener('pointercancel', end);
@@ -760,6 +857,13 @@ function _initDraggableMediaWindows() {
       handle.addEventListener('pointercancel', end);
     });
   });
+
+  if (!window._mediaOverlayResizeBound) {
+    window._mediaOverlayResizeBound = true;
+    window.addEventListener('resize', function() {
+      document.querySelectorAll('[data-media-window]').forEach(_clampMediaOverlayToViewport);
+    });
+  }
 }
 
 function _ssShowFsControls() {
