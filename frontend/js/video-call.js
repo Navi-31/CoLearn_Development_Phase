@@ -36,6 +36,63 @@ let _vcPendingAudio = [];
 let _vcAudioUnlockBound = false;
 let _vcPassiveJoinPromise = null;
 let _vcJoinPromise = null;
+let _vcCallState = 'idle'; // 'idle' | 'ringing-out' | 'ringing-in' | 'active'
+let _vcCallId = null;
+let _vcIncomingInvite = null;
+let _vcRingTimer = null;
+let _vcLeaving = false;
+
+function _genVideoCallId() {
+  return 'vid_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+}
+
+function _hideIncomingVideoBanner() {
+  if (_vcRingTimer) {
+    clearTimeout(_vcRingTimer);
+    _vcRingTimer = null;
+  }
+  const el = document.getElementById('vc-incoming-banner');
+  if (el) el.remove();
+}
+
+function _showIncomingVideoBanner(invite) {
+  _hideIncomingVideoBanner();
+  const callerName = _resolvePeerName(invite.fromUid) !== 'Member'
+    ? _resolvePeerName(invite.fromUid)
+    : (invite.fromName && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(invite.fromName) ? invite.fromName : 'Suite Member');
+
+  const banner = document.createElement('div');
+  banner.id = 'vc-incoming-banner';
+  banner.style.cssText = 'position:fixed;top:64px;right:20px;z-index:2100;background:#FFFFFF;border:1.5px solid #0247AE;border-radius:12px;padding:0.85rem 1rem;box-shadow:0 12px 32px rgba(2,71,174,0.18);display:flex;align-items:center;gap:0.75rem;max-width:360px;';
+  banner.innerHTML =
+    '<div style="width:36px;height:36px;border-radius:50%;background:#EBF8FF;color:#0247AE;display:flex;align-items:center;justify-content:center;flex-shrink:0;">' +
+      '<span class="material-symbols-outlined">videocam</span>' +
+    '</div>' +
+    '<div style="min-width:0;flex:1;">' +
+      '<div style="font-size:0.82rem;font-weight:700;color:#2C2C2C;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>' +
+      '<div style="font-size:0.72rem;color:#587D90;">Incoming video call</div>' +
+    '</div>' +
+    '<div style="display:flex;gap:0.4rem;flex-shrink:0;">' +
+      '<button type="button" id="btn-vc-accept" style="padding:0.35rem 0.65rem;border-radius:9999px;border:none;background:#16A34A;color:#fff;font-size:0.75rem;font-weight:700;cursor:pointer;">Accept</button>' +
+      '<button type="button" id="btn-vc-decline" style="padding:0.35rem 0.65rem;border-radius:9999px;border:1px solid #E1DFE2;background:#F8F9FA;color:#BA1A1A;font-size:0.75rem;font-weight:600;cursor:pointer;">Decline</button>' +
+    '</div>';
+  banner.querySelector('div:nth-child(2) > div:first-child').textContent = callerName;
+  document.body.appendChild(banner);
+
+  banner.querySelector('#btn-vc-accept').onclick = () => acceptVideoCall();
+  banner.querySelector('#btn-vc-decline').onclick = () => declineVideoCall();
+
+  _vcRingTimer = setTimeout(() => {
+    if (_vcCallState === 'ringing-in') {
+      _vcCallState = 'idle';
+      _vcIncomingInvite = null;
+      _hideIncomingVideoBanner();
+      if (typeof showToast === 'function') {
+        showToast('main-toast', `📹 Missed video call from ${callerName}.`, 'dark');
+      }
+    }
+  }, 30000);
+}
 
 /* ── Public: initVideoCall ───────────────────────────────────── */
 async function initVideoCall(suiteId, userId, userName) {
@@ -79,6 +136,7 @@ async function _joinVideoSignalingPassively() {
       receiveOnly: true,
       onTrack:     _vcOnTrackPassive,
       onPeerLeft:  _vcOnPeerLeft,
+      onCallSignal: _handleVideoCallSignal,
       });
 
       if (_vcPassiveRoom) {
@@ -95,13 +153,13 @@ async function _joinVideoSignalingPassively() {
 }
 
 /* ── Public: joinVideoCall ───────────────────────────────────── */
-function joinVideoCall() {
+function joinVideoCall(targetUid, inviteContext) {
   if (_vcJoinPromise) return _vcJoinPromise;
-  _vcJoinPromise = _startVideoCall();
+  _vcJoinPromise = _startVideoCall(targetUid, inviteContext);
   return _vcJoinPromise.finally(function() { _vcJoinPromise = null; });
 }
 
-async function _startVideoCall() {
+async function _startVideoCall(targetUid, inviteContext) {
 
   if (!_vcInitialised) {
     if (window.AppState && window.AppState.currentSuite && window.AppState.currentUser) {
@@ -164,6 +222,7 @@ async function _startVideoCall() {
       receiveOnly: false,
       onTrack:     _vcOnTrack,
       onPeerLeft:  _vcOnPeerLeft,
+      onCallSignal: _handleVideoCallSignal,
     });
   } catch (error) {
     console.error('[VideoCall] Active room join failed:', error.message);
@@ -178,38 +237,164 @@ async function _startVideoCall() {
     return;
   }
 
+  _vcCallId = (inviteContext && inviteContext.callId) || _vcCallId || _genVideoCallId();
+  _vcCallState = targetUid ? 'ringing-out' : 'active';
+  if (_vcRoom.signal && typeof _vcRoom.signal.sendCallSignal === 'function') {
+    if (inviteContext && inviteContext.acceptedFrom) {
+      _vcRoom.signal.sendCallSignal('call-accept', { callId: _vcCallId, callType: 'video' }, inviteContext.acceptedFrom);
+    } else {
+      _vcRoom.signal.sendCallSignal('call-invite', { callId: _vcCallId, callType: 'video' }, targetUid || null);
+    }
+  }
+
   _setVCStatus('In call');
   _updateCamBtnState(true, false);
   window.addEventListener('beforeunload', cleanupVideoCall);
   console.info('[VideoCall] ✅ Active video call started.');
 }
 
+async function acceptVideoCall() {
+  const invite = _vcIncomingInvite;
+  _hideIncomingVideoBanner();
+  if (!invite) return;
+  _vcIncomingInvite = null;
+  _vcCallState = 'active';
+  await joinVideoCall(null, { callId: invite.callId || _genVideoCallId(), acceptedFrom: invite.fromUid });
+}
+
+function declineVideoCall() {
+  const invite = _vcIncomingInvite;
+  _hideIncomingVideoBanner();
+  _vcIncomingInvite = null;
+  _vcCallState = 'idle';
+
+  const activeSig = (_vcRoom && _vcRoom.signal) || (_vcPassiveRoom && _vcPassiveRoom.signal);
+  if (invite && activeSig && typeof activeSig.sendCallSignal === 'function') {
+    activeSig.sendCallSignal('call-reject', { callId: invite.callId || null, callType: 'video' }, invite.fromUid || null);
+  }
+}
+
+function _handleVideoCallSignal(type, msg) {
+  if (!msg || !msg.fromUid || msg.fromUid === _vcUserId) return;
+  if (msg.callType && msg.callType !== 'video') return;
+  const peerName = _resolvePeerName(msg.fromUid) !== 'Member'
+    ? _resolvePeerName(msg.fromUid)
+    : (msg.fromName || 'Suite Member');
+
+  if (type === 'call-invite') {
+    if (_vcInCall || _vcCallState === 'active' || _vcCallState === 'ringing-out') {
+      const sig = (_vcRoom && _vcRoom.signal) || (_vcPassiveRoom && _vcPassiveRoom.signal);
+      if (msg.targetUid && sig && typeof sig.sendCallSignal === 'function') {
+        sig.sendCallSignal('call-busy', { callId: msg.callId, callType: 'video' }, msg.fromUid);
+      }
+      return;
+    }
+    if (_vcCallState === 'ringing-in') return;
+    _vcCallState = 'ringing-in';
+    _vcIncomingInvite = msg;
+    _showIncomingVideoBanner(msg);
+  } else if (type === 'call-accept') {
+    if (_vcCallState === 'ringing-out') _vcCallState = 'active';
+    if (typeof showToast === 'function') {
+      showToast('main-toast', `📹 ${peerName} joined the video call.`, 'green');
+    }
+  } else if (type === 'call-reject') {
+    if (_vcCallState === 'ringing-out' && (!msg.callId || msg.callId === _vcCallId)) {
+      if (typeof showToast === 'function') {
+        showToast('main-toast', `📹 ${peerName} declined the video call.`, 'dark');
+      }
+      leaveVideoCall();
+    }
+  } else if (type === 'call-busy') {
+    if (_vcCallState === 'ringing-out') {
+      if (typeof showToast === 'function') {
+        showToast('main-toast', `📹 ${peerName} is on another call.`, 'dark');
+      }
+      leaveVideoCall();
+    }
+  } else if (type === 'call-unavailable') {
+    if (_vcCallState === 'ringing-out') {
+      if (typeof showToast === 'function') {
+        showToast('main-toast', `📹 ${peerName} is currently unavailable.`, 'dark');
+      }
+      leaveVideoCall();
+    }
+  } else if (type === 'call-end') {
+    if (_vcCallState === 'ringing-in' && _vcIncomingInvite && _vcIncomingInvite.fromUid === msg.fromUid) {
+      _vcCallState = 'idle';
+      _vcIncomingInvite = null;
+      _hideIncomingVideoBanner();
+      if (typeof showToast === 'function') {
+        showToast('main-toast', `📹 Missed video call from ${peerName}.`, 'dark');
+      }
+      return;
+    }
+    _vcOnPeerLeft(msg.fromUid);
+  } else if (type === 'call-media-state') {
+    const tile = document.getElementById('vc-tile-' + _vcSafeId(msg.fromUid));
+    if (tile && typeof msg.cameraOff === 'boolean') {
+      const v = tile.querySelector('video');
+      let av = tile.querySelector('.vc-avatar-tile');
+      if (msg.cameraOff) {
+        if (!av) {
+          av = _vcMakeAvatar(peerName, 'Camera Off');
+          tile.appendChild(av);
+        }
+        if (v) v.style.display = 'none';
+      } else {
+        if (av) av.remove();
+        if (v) v.style.display = 'block';
+      }
+    }
+  }
+}
+
 /* ── Public: leaveVideoCall ──────────────────────────────────── */
 async function leaveVideoCall() {
-  if (_vcInCall) await _doLeaveVideoCall();
-  if (_vcPassiveRoom) {
-    try { await _vcPassiveRoom.leave(); } catch (_) {}
-    _vcPassiveRoom = null;
+  if (_vcLeaving) return;
+  _vcLeaving = true;
+  try {
+    if (_vcInCall) await _doLeaveVideoCall();
+    _hideIncomingVideoBanner();
+    _vcCallState = 'idle';
+    _vcCallId = null;
+    _vcIncomingInvite = null;
+    _vcParticipants = {};
+    _clearAllVideoCallAudio();
+    _showVCOverlay(false);
+    _setVCStatus('');
+    if (_vcInitialised && _vcSuiteId && _vcUserId && !_vcPassiveRoom) {
+      _joinVideoSignalingPassively().catch(() => {});
+    }
+    console.info('[VideoCall] Left the video call and restored passive reception.');
+  } finally {
+    _vcLeaving = false;
   }
-  _vcInitialised = false;
-  _vcParticipants = {};
-  _clearAllVideoCallAudio();
-  _showVCOverlay(false);
-  _setVCStatus('');
-  console.info('[VideoCall] Left the video call and stopped receiving video.');
 }
 
 /* ── Internal: full active-call teardown ─────────────────────── */
 async function _doLeaveVideoCall() {
   _vcInCall = false;
+  _vcCallState = 'idle';
   if (typeof AppState !== 'undefined') {
     AppState.camOn = false;
     if (AppState.activeCallState === 'video') AppState.activeCallState = null;
   }
 
   if (_vcRoom) {
-    try { await _vcRoom.leave(); } catch (_) {}
+    const roomToClose = _vcRoom;
     _vcRoom = null;
+    try {
+      if (roomToClose.signal && typeof roomToClose.signal.sendCallSignal === 'function' && _vcCallId) {
+        roomToClose.signal.sendCallSignal('call-end', { callId: _vcCallId, callType: 'video' });
+      }
+    } catch (_) {}
+    try {
+      if (roomToClose.pcm && typeof roomToClose.pcm.clearLocalTracks === 'function') {
+        await roomToClose.pcm.clearLocalTracks();
+      }
+    } catch (_) {}
+    try { await roomToClose.leave(); } catch (_) {}
   }
 
   const voiceSessionContinues = typeof _voiceActive !== 'undefined' && _voiceActive;
@@ -243,6 +428,9 @@ function toggleVideoMic() {
     setVoiceMute(_vcMicMuted);
   }
   _updateMicBtnState(_vcMicMuted);
+  if (_vcRoom && _vcRoom.signal && typeof _vcRoom.signal.sendCallSignal === 'function') {
+    _vcRoom.signal.sendCallSignal('call-media-state', { callType: 'video', micMuted: _vcMicMuted, cameraOff: _vcCameraOff });
+  }
   console.info(`[VideoCall] Mic ${_vcMicMuted ? 'muted' : 'unmuted'}`);
   return true;
 }
@@ -262,6 +450,9 @@ async function toggleVideoCamera() {
 
   _updateCamBtnState(true, _vcCameraOff);
   _updateVCLocalTile();
+  if (_vcRoom && _vcRoom.signal && typeof _vcRoom.signal.sendCallSignal === 'function') {
+    _vcRoom.signal.sendCallSignal('call-media-state', { callType: 'video', micMuted: _vcMicMuted, cameraOff: _vcCameraOff });
+  }
   console.info(`[VideoCall] Camera ${_vcCameraOff ? 'off' : 'on'}`);
 }
 
@@ -382,9 +573,17 @@ function _renderOrUpdateRemoteTile(peerId, stream, track) {
     grid.appendChild(tile);
   } else {
     const video = tile.querySelector('video');
-    if (video && video.srcObject !== stream) {
-      video.srcObject = stream;
-      video.play().catch(() => {});
+    if (video) {
+      const needsRebind = (video.srcObject !== stream) || (track && track.kind === 'video' && video.videoWidth === 0);
+      if (needsRebind) {
+        if (video.srcObject === stream) video.srcObject = null;
+        video.srcObject = stream;
+      }
+      video.play().catch(err => {
+        if (err && err.name !== 'AbortError') {
+          console.warn(`[VideoCall] Remote video play error (${peerId.slice(0,6)}):`, err.name, err.message);
+        }
+      });
     }
     const lbl = tile.querySelector('.vc-tile-label');
     if (lbl) lbl.textContent = peerName;
@@ -652,6 +851,8 @@ function _vcSafeId(id) {
 // Global window attachments
 window.initVideoCall      = initVideoCall;
 window.joinVideoCall      = joinVideoCall;
+window.acceptVideoCall    = acceptVideoCall;
+window.declineVideoCall   = declineVideoCall;
 window.leaveVideoCall     = leaveVideoCall;
 window.toggleVideoMic     = toggleVideoMic;
 window.toggleVideoCamera  = toggleVideoCamera;

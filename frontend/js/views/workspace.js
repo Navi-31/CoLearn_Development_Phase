@@ -455,9 +455,9 @@ function toggleMic() {
       return toggleVideoMic();
     }
   }
-  // Call full voice module toggleMic if available
-  if (typeof window.toggleMic === 'function' && window.toggleMic !== toggleMic) {
-    return window.toggleMic();
+  // Call full voice module toggleMic (exported as voiceToggleMic so load order cannot shadow it)
+  if (typeof window.voiceToggleMic === 'function') {
+    return window.voiceToggleMic();
   }
   // Fallback if voice.js not yet loaded
   AppState.micOn = !AppState.micOn;
