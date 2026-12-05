@@ -53,9 +53,9 @@ const WebRTCConfig = (function () {
   // Set window.CoLearn_TURN_* to enable TURN.
   // These placeholders ensure the architecture supports TURN without
   // requiring any code change later.
-  const TURN_URL        = window.CoLearn_TURN_URL        || null;
-  const TURN_USERNAME   = window.CoLearn_TURN_USERNAME   || null;
-  const TURN_CREDENTIAL = window.CoLearn_TURN_CREDENTIAL || null;
+  const TURN_URL        = window.CoLearn_TURN_URL        || (window.CONFIG && window.CONFIG.TURN_URL)        || null;
+  const TURN_USERNAME   = window.CoLearn_TURN_USERNAME   || (window.CONFIG && window.CONFIG.TURN_USERNAME)   || null;
+  const TURN_CREDENTIAL = window.CoLearn_TURN_CREDENTIAL || (window.CONFIG && window.CONFIG.TURN_CREDENTIAL) || null;
 
   function buildIceServers() {
     const servers = [...STUN_SERVERS];
@@ -482,6 +482,7 @@ const SignalManager = (function () {
     const answerCallbacks           = [];
     const iceCallbacks              = [];
     const screenShareStopCallbacks  = [];
+    const callSignalCallbacks       = [];
 
     const knownPeers = {}; // { [uid]: { uid, online: true, ... } }
 
@@ -650,6 +651,18 @@ const SignalManager = (function () {
                 try { cb(fromUid, msg); } catch (err) { console.error('[SignalManager] screenShareStop callback error:', err); }
               }
             }
+          } else if (
+            type === 'call-invite' ||
+            type === 'call-accept' ||
+            type === 'call-reject' ||
+            type === 'call-end' ||
+            type === 'call-busy' ||
+            type === 'call-unavailable' ||
+            type === 'call-media-state'
+          ) {
+            for (const cb of callSignalCallbacks) {
+              try { cb(type, msg); } catch (err) { console.error('[SignalManager] callSignal callback error:', err); }
+            }
           }
         } catch (err) {
           console.error('[SignalManager] Failed to handle WebSocket message:', err);
@@ -808,6 +821,24 @@ const SignalManager = (function () {
       screenShareStopCallbacks.push(callback);
     }
 
+    /** Listen for voice/video call lifecycle signals */
+    function onCallSignal(callback) {
+      callSignalCallbacks.push(callback);
+    }
+
+    /** Send a voice/video call lifecycle signal (targeted or room-wide) */
+    function sendCallSignal(type, payload, targetUid) {
+      const msg = Object.assign({}, payload || {}, {
+        type,
+        roomId: basePath,
+        uid: myUid,
+        fromName: (typeof myName === 'string' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(myName.trim())) ? myName.trim() : '',
+      });
+      if (targetUid) msg.targetUid = targetUid;
+      _sendRaw(msg);
+      return true;
+    }
+
     /** Broadcast explicit screen-share stop signal to the signaling room */
     function sendScreenShareStop(sessionGeneration) {
       if (ws && ws.readyState === WebSocket.OPEN) {
@@ -850,6 +881,7 @@ const SignalManager = (function () {
       answerCallbacks.length           = 0;
       iceCallbacks.length              = 0;
       screenShareStopCallbacks.length  = 0;
+      callSignalCallbacks.length       = 0;
       sendQueue.length                 = 0;
       if (ws) {
         try { ws.close(); } catch (_) {}
@@ -867,11 +899,11 @@ const SignalManager = (function () {
     }
 
     return {
-      sendOffer, sendAnswer, sendIceCandidate, sendScreenShareStop,
+      sendOffer, sendAnswer, sendIceCandidate, sendScreenShareStop, sendCallSignal,
       announcePresence, removePresence,
       isAlive, ensureConnected,
       onPeerJoined, onPeerLeft,
-      onOffer, onAnswer, onIceCandidate, onScreenShareStop,
+      onOffer, onAnswer, onIceCandidate, onScreenShareStop, onCallSignal,
       getPresence, getPeerName,
       cleanup,
     };
@@ -1028,12 +1060,20 @@ const PeerConnectionManager = (function () {
       };
       pc.oniceconnectionstatechange = () => {
         console.info(`[PCM:${myUid.slice(0,6)}] iceConn(${peerId.slice(0,6)}): ${pc.iceConnectionState}`);
+        if (pc.iceConnectionState === 'failed') {
+          console.warn(`[PCM:${myUid.slice(0,6)}] ICE failed for ${peerId.slice(0,6)} — triggering ICE restart`);
+          ConnectionRecovery.restartIce(pc, peerId, myUid, signal);
+        }
       };
 
       // ── Perfect Negotiation: onnegotiationneeded ─────────────
       pc.onnegotiationneeded = async () => {
         if (_receiveOnly) {
           console.info(`[PCM:${myUid.slice(0,6)}] onnegotiationneeded suppressed (receiveOnly) for ${peerId.slice(0,6)}`);
+          return;
+        }
+        if (makingOffer[peerId] || pc.signalingState !== 'stable') {
+          console.info(`[PCM:${myUid.slice(0,6)}] onnegotiationneeded deferred (state=${pc.signalingState}, making=${makingOffer[peerId]}) for ${peerId.slice(0,6)}`);
           return;
         }
         console.info(`[PCM:${myUid.slice(0,6)}] onnegotiationneeded → creating offer for ${peerId.slice(0,6)}`);
@@ -1419,7 +1459,7 @@ const RoomManager = (function () {
    * @returns {Object} { signal, pcm, leave() }
    */
   async function join(opts) {
-    const { roomPath, myUid, myName, localStream, onTrack, onPeerLeft, onScreenShareStop, receiveOnly } = opts;
+    const { roomPath, myUid, myName, localStream, onTrack, onPeerLeft, onScreenShareStop, onCallSignal, receiveOnly } = opts;
     const _ro = receiveOnly || false;
 
     // WebRTC signaling now travels over the app's WebSocket server and does
@@ -1491,6 +1531,13 @@ const RoomManager = (function () {
         console.info(`[RoomManager] ← screen-share-stop from ${fromUid.slice(0,6)}`);
         pcm.closePeer(fromUid);
         onScreenShareStop(fromUid, msg);
+      });
+    }
+
+    if (typeof onCallSignal === 'function') {
+      signal.onCallSignal((type, msg) => {
+        console.info(`[RoomManager] ← ${type} from ${msg && msg.fromUid ? msg.fromUid.slice(0,6) : 'unknown'}`);
+        onCallSignal(type, msg);
       });
     }
 

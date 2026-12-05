@@ -750,6 +750,52 @@ wss.on('connection', (ws) => {
         return;
       }
 
+      const CALL_SIGNAL_TYPES = new Set([
+        'call-invite',
+        'call-accept',
+        'call-reject',
+        'call-end',
+        'call-busy',
+        'call-media-state',
+      ]);
+
+      if (CALL_SIGNAL_TYPES.has(message.type)) {
+        const roomNames = videoRoomNames.get(roomId);
+        const callEnvelope = {
+          ...message,
+          fromUid: uid,
+          fromName: (roomNames && roomNames.get(uid)) || sanitizePeerDisplayName(message.fromName) || '',
+          roomId,
+        };
+        if (message.targetUid) {
+          const destWs = room.get(message.targetUid);
+          if (!destWs || destWs.readyState !== 1) {
+            console.warn(`[WS] Call target unavailable: ${message.targetUid} (${message.type})`);
+            if (ws.readyState === 1) {
+              ws.send(JSON.stringify({
+                type: 'call-unavailable',
+                targetUid: message.targetUid,
+                callId: message.callId || null,
+                callType: message.callType || null,
+                fromUid: message.targetUid,
+              }));
+            }
+            return;
+          }
+          destWs.send(JSON.stringify(callEnvelope));
+        } else {
+          const serialized = JSON.stringify(callEnvelope);
+          for (const [peerUid, peerWs] of room) {
+            if (peerUid === uid) continue;
+            if (peerWs && peerWs.readyState === 1) {
+              peerWs.send(serialized);
+            }
+          }
+        }
+        console.log(`[WS] ${uid.slice(0, 8)} relayed ${message.type} in ${roomId}`);
+        return;
+      }
+
       const targetUid = message.targetUid;
       const targetWs = room.get(targetUid);
 
