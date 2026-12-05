@@ -25,18 +25,90 @@ let _analyserNodes      = {};       // { peerId: { analyser, source, rafId } }
 let _voiceInitialised   = false;
 let _voiceActive        = false;    // Whether user is in a voice call session
 let _voiceMuted         = true;     // Microphone starts OFF (muted) by default
+let _voiceCallState     = 'idle';   // 'idle' | 'ringing-out' | 'ringing-in' | 'active'
+let _voiceCallId        = null;
+let _voiceIncomingInvite = null;
+let _voiceRingTimer     = null;
+let _voiceRoomPromise   = null;
 let _pendingAutoplay    = [];       // audio elements blocked by autoplay policy
 let _autoplayUnlocked   = false;
+
+function _genVoiceCallId() {
+  return 'vc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+}
+
+function _resolveVoicePeerName(peerId, fallbackName) {
+  if (fallbackName && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fallbackName)) return fallbackName;
+  if (_room && _room.signal && typeof _room.signal.getPeerName === 'function') {
+    const n = _room.signal.getPeerName(peerId);
+    if (n) return n;
+  }
+  if (window.AppState && window.AppState.currentSuite && Array.isArray(window.AppState.currentSuite.members)) {
+    const m = window.AppState.currentSuite.members.find(x => x && (x.uid === peerId || x.id === peerId));
+    if (m && m.name) return m.name;
+  }
+  return 'Suite Member';
+}
+
+function _hideIncomingVoiceBanner() {
+  if (_voiceRingTimer) {
+    clearTimeout(_voiceRingTimer);
+    _voiceRingTimer = null;
+  }
+  const el = document.getElementById('voice-incoming-banner');
+  if (el) el.remove();
+}
+
+function _showIncomingVoiceBanner(invite) {
+  _hideIncomingVoiceBanner();
+  const callerName = _resolveVoicePeerName(invite.fromUid, invite.fromName);
+  const banner = document.createElement('div');
+  banner.id = 'voice-incoming-banner';
+  banner.style.cssText = 'position:fixed;top:64px;right:20px;z-index:2100;background:#FFFFFF;border:1.5px solid #0247AE;border-radius:12px;padding:0.85rem 1rem;box-shadow:0 12px 32px rgba(2,71,174,0.18);display:flex;align-items:center;gap:0.75rem;max-width:340px;';
+  banner.innerHTML =
+    '<div style="width:36px;height:36px;border-radius:50%;background:#EBF8FF;color:#0247AE;display:flex;align-items:center;justify-content:center;flex-shrink:0;">' +
+      '<span class="material-symbols-outlined">call</span>' +
+    '</div>' +
+    '<div style="min-width:0;flex:1;">' +
+      '<div style="font-size:0.82rem;font-weight:700;color:#2C2C2C;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>' +
+      '<div style="font-size:0.72rem;color:#587D90;">Incoming voice call</div>' +
+    '</div>' +
+    '<div style="display:flex;gap:0.4rem;flex-shrink:0;">' +
+      '<button type="button" id="btn-voice-accept" style="padding:0.35rem 0.65rem;border-radius:9999px;border:none;background:#16A34A;color:#fff;font-size:0.75rem;font-weight:700;cursor:pointer;">Accept</button>' +
+      '<button type="button" id="btn-voice-decline" style="padding:0.35rem 0.65rem;border-radius:9999px;border:1px solid #E1DFE2;background:#F8F9FA;color:#BA1A1A;font-size:0.75rem;font-weight:600;cursor:pointer;">Decline</button>' +
+    '</div>';
+  banner.querySelector('div:nth-child(2) > div:first-child').textContent = callerName;
+  document.body.appendChild(banner);
+
+  banner.querySelector('#btn-voice-accept').onclick = () => acceptVoiceCall();
+  banner.querySelector('#btn-voice-decline').onclick = () => declineVoiceCall();
+
+  _voiceRingTimer = setTimeout(() => {
+    if (_voiceCallState === 'ringing-in') {
+      _voiceCallState = 'idle';
+      _voiceIncomingInvite = null;
+      _hideIncomingVoiceBanner();
+      if (typeof showToast === 'function') {
+        showToast('main-toast', `📞 Missed voice call from ${callerName}.`, 'dark');
+      }
+    }
+  }, 30000);
+}
 
 /* ── Public: initVoice ───────────────────────────────────────── */
 /**
  * Initializes voice module credentials for the suite.
- * Does NOT acquire the microphone or turn it on (mic is OFF by default).
+ * Joins voiceSignaling passively so incoming voice calls can be received,
+ * while keeping the microphone OFF by default.
  */
 function initVoice(suiteId, userId, userName) {
   if (!suiteId || !userId) {
     console.warn('[Voice] Suite ID or credentials missing — voice deferred.');
     return;
+  }
+
+  if (_voiceInitialised && _voiceSuiteId && _voiceSuiteId !== suiteId) {
+    cleanupVoice();
   }
 
   _voiceSuiteId     = suiteId;
@@ -45,6 +117,9 @@ function initVoice(suiteId, userId, userName) {
   _voiceInitialised = true;
   _voiceActive      = false;
   _voiceMuted       = true; // Starts OFF by default
+  _voiceCallState   = 'idle';
+  _voiceCallId      = null;
+  _voiceIncomingInvite = null;
 
   window._voiceInitialised = true;
   window._voiceActive      = false;
@@ -55,15 +130,16 @@ function initVoice(suiteId, userId, userName) {
   }
 
   _showVoiceStatus('muted');
+  _ensureVoiceRoom(true).catch(() => {});
   console.info(`[Voice] Initialised config for suite ${suiteId} (Microphone is OFF by default).`);
 }
 
 /* ── Public: startVoiceCall ──────────────────────────────────── */
 /**
- * Starts a voice call session.
- * Connects to voice signaling with microphone OFF by default.
+ * Starts a voice call session and notifies suite participants.
+ * Connects to voice signaling with microphone OFF by default (or unmutes on click).
  */
-async function startVoiceCall() {
+async function startVoiceCall(targetUid) {
   if (!_voiceInitialised) {
     if (window.AppState && window.AppState.currentSuite && window.AppState.currentUser) {
       initVoice(window.AppState.currentSuite.id, window.AppState.currentUser.uid, window.AppState.currentUser.name);
@@ -80,6 +156,8 @@ async function startVoiceCall() {
 
   _voiceActive = true;
   _voiceMuted  = true; // Start with mic OFF
+  _voiceCallId = _genVoiceCallId();
+  _voiceCallState = targetUid ? 'ringing-out' : 'active';
   window._voiceActive = true;
   window._voiceMuted  = true;
 
@@ -88,7 +166,25 @@ async function startVoiceCall() {
     AppState.micOn = false;
   }
 
-  await _ensureVoiceRoom();
+  const room = await _ensureVoiceRoom(false);
+  if (!room) {
+    _voiceActive = false;
+    _voiceCallState = 'idle';
+    _voiceCallId = null;
+    window._voiceActive = false;
+    if (typeof showToast === 'function') {
+      showToast('main-toast', '⚠️ Could not connect to voice signaling.', 'dark');
+    }
+    return;
+  }
+
+  if (room.signal && typeof room.signal.sendCallSignal === 'function') {
+    room.signal.sendCallSignal('call-invite', {
+      callId: _voiceCallId,
+      callType: 'voice',
+    }, targetUid || null);
+  }
+
   _showVoiceStatus('muted');
 
   if (typeof showToast === 'function') {
@@ -96,15 +192,86 @@ async function startVoiceCall() {
   }
 }
 
+async function acceptVoiceCall() {
+  const invite = _voiceIncomingInvite;
+  _hideIncomingVoiceBanner();
+  if (!invite) return;
+
+  _voiceIncomingInvite = null;
+  _voiceCallId = invite.callId || _genVoiceCallId();
+  _voiceCallState = 'active';
+  _voiceActive = true;
+  window._voiceActive = true;
+
+  if (!_localStream) {
+    _localStream = await MediaManager.getMicrophone();
+  }
+  if (_localStream) {
+    _voiceMuted = false;
+    window._voiceMuted = false;
+    _localStream.getAudioTracks().forEach(t => { t.enabled = true; });
+    if (typeof AppState !== 'undefined') AppState.micOn = true;
+  } else {
+    _voiceMuted = true;
+    window._voiceMuted = true;
+    if (typeof showToast === 'function') {
+      showToast('main-toast', '🔇 Joined voice call in listen-only mode (microphone unavailable).', 'dark');
+    }
+  }
+
+  if (typeof AppState !== 'undefined') {
+    AppState.activeCallState = 'voice';
+  }
+
+  const room = await _ensureVoiceRoom(false);
+  if (room && room.pcm && _localStream && typeof room.pcm.upgradeToActive === 'function') {
+    await room.pcm.upgradeToActive(_localStream);
+  }
+  if (room && room.signal && typeof room.signal.sendCallSignal === 'function') {
+    room.signal.sendCallSignal('call-accept', {
+      callId: _voiceCallId,
+      callType: 'voice',
+    }, invite.fromUid || null);
+  }
+
+  _showVoiceStatus(_voiceMuted ? 'muted' : 'active');
+  console.info(`[Voice] ✅ Accepted voice call ${_voiceCallId}`);
+}
+
+function declineVoiceCall() {
+  const invite = _voiceIncomingInvite;
+  _hideIncomingVoiceBanner();
+  _voiceIncomingInvite = null;
+  _voiceCallState = 'idle';
+
+  if (invite && _room && _room.signal && typeof _room.signal.sendCallSignal === 'function') {
+    _room.signal.sendCallSignal('call-reject', {
+      callId: invite.callId || null,
+      callType: 'voice',
+    }, invite.fromUid || null);
+  }
+}
+
 /* ── Public: endVoiceCall ────────────────────────────────────── */
 /**
  * Ends the active voice call session.
- * Stops microphone tracks, leaves signaling, and resets state without leaving the suite.
+ * Notifies peers, stops microphone tracks, leaves signaling, and restores passive listener.
  */
 async function endVoiceCall() {
   console.info('[Voice] Ending voice call session...');
+  const endingCallId = _voiceCallId;
+  if (_room && _room.signal && typeof _room.signal.sendCallSignal === 'function' && endingCallId) {
+    _room.signal.sendCallSignal('call-end', {
+      callId: endingCallId,
+      callType: 'voice',
+    });
+  }
+
   _voiceActive = false;
   _voiceMuted  = true;
+  _voiceCallState = 'idle';
+  _voiceCallId = null;
+  _voiceIncomingInvite = null;
   window._voiceActive = false;
   window._voiceMuted  = true;
 
@@ -116,6 +283,9 @@ async function endVoiceCall() {
   }
 
   cleanupVoice();
+  if (_voiceInitialised && _voiceSuiteId && _voiceUserId) {
+    _ensureVoiceRoom(true).catch(() => {});
+  }
 
   if (typeof showToast === 'function') {
     showToast('main-toast', '📞 Voice call ended.', 'dark');
@@ -123,27 +293,102 @@ async function endVoiceCall() {
 }
 
 /* ── Internal: Ensure voice signaling room is joined ─────────── */
-async function _ensureVoiceRoom() {
-  if (_room || !window.fsRtdb || !_voiceSuiteId || !_voiceUserId) return _room;
-
-  console.info(`[Voice] Joining voiceSignaling room for suite ${_voiceSuiteId}...`);
-  try {
-    _room = await RoomManager.join({
-      roomPath:    `suites/${_voiceSuiteId}/voiceSignaling`,
-      myUid:       _voiceUserId,
-      myName:      _voiceUserName,
-      localStream: _localStream,
-      onTrack:     _handleRemoteTrack,
-      onPeerLeft:  _handlePeerLeft,
-    });
-
-    _setupAutoplayUnlock();
-    window.addEventListener('beforeunload', cleanupVoice);
-    console.info('[Voice] ✅ Joined voiceSignaling room.');
-  } catch (e) {
-    console.warn('[Voice] Failed to join voice room:', e.message);
+async function _ensureVoiceRoom(passiveOnly) {
+  if (!_voiceSuiteId || !_voiceUserId || typeof RoomManager === 'undefined') return null;
+  if (_room) {
+    if (!passiveOnly && _room.pcm && typeof _room.pcm.upgradeToActive === 'function') {
+      if (_localStream) {
+        await _room.pcm.upgradeToActive(_localStream);
+      } else {
+        await _room.pcm.upgradeToActive(null);
+      }
+    }
+    return _room;
   }
-  return _room;
+  if (_voiceRoomPromise) return _voiceRoomPromise;
+
+  console.info(`[Voice] Joining voiceSignaling room for suite ${_voiceSuiteId} (passive=${!!passiveOnly})...`);
+  _voiceRoomPromise = (async () => {
+    try {
+      _room = await RoomManager.join({
+        roomPath:    `suites/${_voiceSuiteId}/voiceSignaling`,
+        myUid:       _voiceUserId,
+        myName:      _voiceUserName,
+        localStream: passiveOnly ? null : _localStream,
+        receiveOnly: !!passiveOnly,
+        onTrack:     _handleRemoteTrack,
+        onPeerLeft:  _handlePeerLeft,
+        onCallSignal: _handleVoiceCallSignal,
+      });
+
+      _setupAutoplayUnlock();
+      window.addEventListener('beforeunload', cleanupVoice);
+      console.info('[Voice] ✅ Joined voiceSignaling room.');
+      return _room;
+    } catch (e) {
+      console.warn('[Voice] Failed to join voice room:', e.message);
+      return null;
+    } finally {
+      _voiceRoomPromise = null;
+    }
+  })();
+  return _voiceRoomPromise;
+}
+
+function _handleVoiceCallSignal(type, msg) {
+  if (!msg || !msg.fromUid || msg.fromUid === _voiceUserId) return;
+  if (msg.callType && msg.callType !== 'voice') return;
+  const peerName = _resolveVoicePeerName(msg.fromUid, msg.fromName);
+
+  if (type === 'call-invite') {
+    if (_voiceActive || _voiceCallState === 'active' || _voiceCallState === 'ringing-out') {
+      if (msg.targetUid && _room && _room.signal) {
+        _room.signal.sendCallSignal('call-busy', { callId: msg.callId, callType: 'voice' }, msg.fromUid);
+      }
+      return;
+    }
+    if (_voiceCallState === 'ringing-in') return;
+    _voiceCallState = 'ringing-in';
+    _voiceIncomingInvite = msg;
+    _showIncomingVoiceBanner(msg);
+  } else if (type === 'call-accept') {
+    if (_voiceCallState === 'ringing-out') _voiceCallState = 'active';
+    if (typeof showToast === 'function') {
+      showToast('main-toast', `📞 ${peerName} joined the voice call.`, 'green');
+    }
+  } else if (type === 'call-reject') {
+    if (_voiceCallState === 'ringing-out' && (!msg.callId || msg.callId === _voiceCallId)) {
+      if (typeof showToast === 'function') {
+        showToast('main-toast', `📞 ${peerName} declined the voice call.`, 'dark');
+      }
+      endVoiceCall();
+    }
+  } else if (type === 'call-busy') {
+    if (_voiceCallState === 'ringing-out') {
+      if (typeof showToast === 'function') {
+        showToast('main-toast', `📞 ${peerName} is on another call.`, 'dark');
+      }
+      endVoiceCall();
+    }
+  } else if (type === 'call-unavailable') {
+    if (_voiceCallState === 'ringing-out') {
+      if (typeof showToast === 'function') {
+        showToast('main-toast', `📞 ${peerName} is currently unavailable.`, 'dark');
+      }
+      endVoiceCall();
+    }
+  } else if (type === 'call-end') {
+    if (_voiceCallState === 'ringing-in' && _voiceIncomingInvite && _voiceIncomingInvite.fromUid === msg.fromUid) {
+      _voiceCallState = 'idle';
+      _voiceIncomingInvite = null;
+      _hideIncomingVoiceBanner();
+      if (typeof showToast === 'function') {
+        showToast('main-toast', `📞 Missed voice call from ${peerName}.`, 'dark');
+      }
+      return;
+    }
+    _handlePeerLeft(msg.fromUid);
+  }
 }
 
 /* ── Public: setVoiceMute ────────────────────────────────────── */
@@ -223,13 +468,18 @@ async function toggleMic() {
     }
 
     if (_room) {
-      // A voice session may have joined while muted with no sender tracks.
-      // Add the microphone track now so existing peers receive it.
-      if (attachToExistingRoom && _room.pcm && typeof _room.pcm.addLocalStream === 'function') {
+      // A passive or muted voice session may have joined with no sender tracks.
+      // Upgrade to active sender mode and attach the microphone track now.
+      if (attachToExistingRoom && _room.pcm && typeof _room.pcm.upgradeToActive === 'function') {
+        await _room.pcm.upgradeToActive(_localStream);
+      } else if (attachToExistingRoom && _room.pcm && typeof _room.pcm.addLocalStream === 'function') {
         await _room.pcm.addLocalStream(_localStream);
       }
     } else {
-      await _ensureVoiceRoom();
+      await _ensureVoiceRoom(false);
+    }
+    if (_room && _room.signal && typeof _room.signal.sendCallSignal === 'function') {
+      _room.signal.sendCallSignal('call-media-state', { callType: 'voice', micMuted: false });
     }
 
     _showVoiceStatus('active');
@@ -237,6 +487,9 @@ async function toggleMic() {
   } else {
     // Currently ON -> Turn it OFF
     setVoiceMute(true);
+    if (_room && _room.signal && typeof _room.signal.sendCallSignal === 'function') {
+      _room.signal.sendCallSignal('call-media-state', { callType: 'voice', micMuted: true });
+    }
     console.info('[Voice] ✅ Microphone turned OFF.');
   }
 }
@@ -248,14 +501,24 @@ async function toggleMic() {
 function cleanupVoice() {
   _voiceActive = false;
   _voiceMuted  = true;
+  _voiceCallState = 'idle';
+  _voiceCallId = null;
+  _voiceIncomingInvite = null;
+  _hideIncomingVoiceBanner();
   window._voiceActive = false;
   window._voiceMuted  = true;
 
   console.info('[Voice] Cleaning up voice session...');
 
   if (_room) {
-    try { _room.leave().catch(() => {}); } catch (_) {}
+    const roomToClose = _room;
     _room = null;
+    try {
+      if (roomToClose.pcm && typeof roomToClose.pcm.clearLocalTracks === 'function') {
+        roomToClose.pcm.clearLocalTracks().catch(() => {});
+      }
+      roomToClose.leave().catch(() => {});
+    } catch (_) {}
   }
 
   Object.values(_analyserNodes).forEach(({ source, analyser, rafId }) => {
@@ -474,9 +737,12 @@ function _vcSafeId(id) {
 // Global window attachments
 window.initVoice         = initVoice;
 window.startVoiceCall    = startVoiceCall;
+window.acceptVoiceCall   = acceptVoiceCall;
+window.declineVoiceCall  = declineVoiceCall;
 window.endVoiceCall      = endVoiceCall;
 window.setVoiceMute      = setVoiceMute;
 window.toggleMic         = toggleMic;
+window.voiceToggleMic    = toggleMic;
 window.cleanupVoice      = cleanupVoice;
 window.leaveVoiceSession = endVoiceCall;
 window.stopVoice         = endVoiceCall;
