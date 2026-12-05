@@ -733,6 +733,23 @@ wss.on('connection', (ws) => {
       const room = videoRooms.get(roomId);
       if (!room) return;
 
+      if (message.type === 'screen-share-stop') {
+        const payload = JSON.stringify({
+          type: 'screen-share-stop',
+          fromUid: uid,
+          roomId,
+          sessionGeneration: message.sessionGeneration || null,
+        });
+        for (const [peerUid, peerWs] of room) {
+          if (peerUid === uid) continue;
+          if (peerWs && peerWs.readyState === 1) {
+            peerWs.send(payload);
+          }
+        }
+        console.log(`[WS] ${uid.slice(0, 8)} broadcast screen-share-stop in ${roomId}`);
+        return;
+      }
+
       const targetUid = message.targetUid;
       const targetWs = room.get(targetUid);
 

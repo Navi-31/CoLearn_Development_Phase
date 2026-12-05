@@ -28,6 +28,7 @@ var _ssRtdbListener = null;   // RTDB value listener ref
 var _ssInitialised  = false;
 var _ssIsPresenting = false;
 var _ssStartPending = false;
+var _ssStopping     = false;
 var _ssFsTimer      = null;
 var _ssSessionGeneration = 0;
 var _ssRemoteStream = null;   // latest remote MediaStream received by viewer
@@ -191,7 +192,18 @@ async function startScreenShare() {
     }
     return;
   }
-  console.info('[ScreenShare] ✅ Screen stream acquired:', vt.label || 'screen', vt.readyState);
+  vt.enabled = true;
+  var vtSettings = (typeof vt.getSettings === 'function') ? vt.getSettings() : {};
+  console.info('[ScreenShare] ✅ Screen stream acquired:', {
+    label: vt.label || 'screen',
+    readyState: vt.readyState,
+    enabled: vt.enabled,
+    muted: vt.muted,
+    width: vtSettings.width || null,
+    height: vtSettings.height || null,
+    frameRate: vtSettings.frameRate || null,
+    audioTracks: _ssStream.getAudioTracks().length,
+  });
   if (!_ssStream.getAudioTracks().length && typeof showToast === 'function') {
     showToast('main-toast', '🔊 For shared tab audio, choose a browser tab and enable “Share tab audio” in the browser picker.', 'dark');
   }
@@ -202,6 +214,7 @@ async function startScreenShare() {
   _ssPresenterName = _ssResolveSelfName(_ssUserName);
   var sessionGeneration = ++_ssSessionGeneration;
   _ssUpdateBtn(true);
+  _ssAttachUnloadCleanup();
 
   // Install the browser-level stop handler immediately, while signaling is
   // still connecting, so stopping from Chrome's sharing indicator also
@@ -263,8 +276,37 @@ async function startScreenShare() {
   console.info('[ScreenShare] ✅ Screen sharing started.');
 }
 
+function _ssHandleBeforeUnload() {
+  if (!_ssIsPresenting) return;
+  try {
+    if (_ssRoom && _ssRoom.signal && typeof _ssRoom.signal.sendScreenShareStop === 'function') {
+      _ssRoom.signal.sendScreenShareStop(_ssSessionGeneration);
+    }
+  } catch (_) {}
+  try {
+    if (_ssStream) {
+      MediaManager.stopStream(_ssStream);
+    }
+  } catch (_) {}
+  try {
+    if (_ssRtdbRef) {
+      _ssRtdbRef.remove().catch(function() {});
+    }
+  } catch (_) {}
+}
+
+function _ssAttachUnloadCleanup() {
+  window.removeEventListener('beforeunload', _ssHandleBeforeUnload);
+  window.addEventListener('beforeunload', _ssHandleBeforeUnload);
+}
+
+function _ssDetachUnloadCleanup() {
+  window.removeEventListener('beforeunload', _ssHandleBeforeUnload);
+}
+
 /* ── Public: stopScreenShare ─────────────────────────────────── */
 async function stopScreenShare() {
+  if (_ssStopping) return;
   if (!_ssIsPresenting && !_ssStream && !_ssRoom) {
     _ssShowOverlay(false);
     _ssUpdateIndicator(false);
@@ -272,67 +314,88 @@ async function stopScreenShare() {
     return;
   }
 
-  console.info('[ScreenShare] Stopping screen share…');
-  _ssIsPresenting = false;
-  ++_ssSessionGeneration;
-  _ssUpdateBtn(false);
-  _ssUpdateIndicator(false);
+  _ssStopping = true;
+  try {
+    console.info('[ScreenShare] Stopping screen share…');
+    _ssIsPresenting = false;
+    _ssStartPending = false;
+    var stoppingGen = ++_ssSessionGeneration;
+    _ssDetachUnloadCleanup();
+    _ssUpdateBtn(false);
+    _ssUpdateIndicator(false);
 
-  // Close the local preview immediately. Firebase cleanup and peer teardown
-  // can be slow on a poor connection and should not leave a stale window up.
-  var streamToStop = _ssStream;
-  _ssStream = null;
-  _ssRemoteStream = null;
-  _ssRemotePeerId = null;
-  _ssRtdbSawActive = false;
-  _ssPresenterUid = null;
-  _ssPresenterName = null;
-  var roomToLeave = _ssRoom;
-  _ssRoom = null;
-  _ssShowOverlay(false);
+    // Close the local preview and stop all display tracks immediately.
+    var streamToStop = _ssStream;
+    _ssStream = null;
+    _ssRemoteStream = null;
+    _ssRemotePeerId = null;
+    _ssRtdbSawActive = false;
+    _ssPresenterUid = null;
+    _ssPresenterName = null;
+    var roomToLeave = _ssRoom;
+    _ssRoom = null;
+    _ssShowOverlay(false);
 
-  if (streamToStop) {
-    streamToStop.getTracks().forEach(function(track) { track.onended = null; });
-    MediaManager.stopStream(streamToStop);
-  }
-
-  // Exit fullscreen if active
-  if (document.fullscreenElement) {
-    try { document.exitFullscreen().catch(function() {}); } catch (_) {}
-  }
-
-  // Leaving the signaling room broadcasts peer-left immediately so viewers
-  // clear their screen. Database cleanup can happen alongside that teardown.
-  var removeRef = _ssRtdbRef;
-  _ssRtdbRef = null;
-  var removePresence = (async function() {
-    if (removeRef) { try { await removeRef.remove(); } catch (_) {} }
-    if (window.fsDb && _ssSuiteId) {
-      try { await window.fsDb.collection('screenSharing').doc(_ssSuiteId).delete(); } catch (_) {}
+    if (streamToStop) {
+      streamToStop.getTracks().forEach(function(track) {
+        track.onended = null;
+        try { track.stop(); } catch (_) {}
+      });
+      MediaManager.stopStream(streamToStop);
     }
-  })();
-  if (roomToLeave) {
-    try { await roomToLeave.leave(); } catch (_) {}
+
+    // Exit fullscreen if active
+    if (document.fullscreenElement) {
+      try { document.exitFullscreen().catch(function() {}); } catch (_) {}
+    }
+
+    // Explicitly detach RTCRtpSender tracks and broadcast stop signal BEFORE leaving.
+    var removeRef = _ssRtdbRef;
+    _ssRtdbRef = null;
+    var removePresence = (async function() {
+      if (removeRef) { try { await removeRef.remove(); } catch (_) {} }
+      if (window.fsDb && _ssSuiteId) {
+        try { await window.fsDb.collection('screenSharing').doc(_ssSuiteId).delete(); } catch (_) {}
+      }
+    })();
+
+    if (roomToLeave) {
+      try {
+        if (roomToLeave.pcm && typeof roomToLeave.pcm.clearLocalTracks === 'function') {
+          await roomToLeave.pcm.clearLocalTracks();
+        }
+      } catch (err) {
+        console.warn('[ScreenShare] clearLocalTracks warning:', err.message);
+      }
+      try {
+        if (roomToLeave.signal && typeof roomToLeave.signal.sendScreenShareStop === 'function') {
+          roomToLeave.signal.sendScreenShareStop(stoppingGen);
+        }
+      } catch (_) {}
+      try { await roomToLeave.leave(); } catch (_) {}
+    }
+    await removePresence;
+
+    // Keep the host able to view a later participant's share while remaining
+    // in the suite, using a fresh passive signaling connection.
+    if (_ssInitialised && !_ssStartPending) _ssJoinAsViewer();
+
+    if (typeof _vcInCall !== 'undefined' && _vcInCall && typeof showToast === 'function') {
+      showToast('main-toast', 'Screen sharing stopped. Your video call is still active; choose Leave Call to close it.', 'dark');
+    }
+
+    var video = document.getElementById('screen-share-video');
+    if (video) {
+      try {
+        video.pause();
+        video.srcObject = null;
+      } catch (_) {}
+    }
+
+    console.info('[ScreenShare] ✅ Screen sharing stopped.');
+  } finally {
+    _ssStopping = false;
   }
-  await removePresence;
-
-  // Keep the host able to view a later participant's share while remaining
-  // in the suite, using a fresh passive signaling connection.
-  if (_ssInitialised && !_ssStartPending) _ssJoinAsViewer();
-
-  if (typeof _vcInCall !== 'undefined' && _vcInCall && typeof showToast === 'function') {
-    showToast('main-toast', 'Screen sharing stopped. Your video call is still active; choose Leave Call to close it.', 'dark');
-  }
-
-  var video = document.getElementById('screen-share-video');
-  if (video) {
-    try {
-      video.pause();
-      video.srcObject = null;
-    } catch (_) {}
-  }
-
-  console.info('[ScreenShare] ✅ Screen sharing stopped.');
 }
 
 async function _ssPublishActive(sessionGeneration) {
@@ -464,6 +527,26 @@ function _listenForActiveSS() {
   });
 }
 
+function _ssTeardownRemoteSession(peerId, reason) {
+  if (_ssIsPresenting) return;
+  if (peerId && _ssRemotePeerId && peerId !== _ssRemotePeerId && peerId !== _ssPresenterUid) {
+    return;
+  }
+  console.info('[ScreenShare] Tearing down remote session (' + (reason || 'ended') + ') peer=' + (peerId ? peerId.slice(0, 6) : 'none'));
+  _ssRemoteStream = null;
+  _ssRemotePeerId = null;
+  _ssPresenterUid = null;
+  _ssPresenterName = null;
+  _ssRtdbSawActive = false;
+
+  if (_ssRoom && _ssRoom.pcm && peerId) {
+    try { _ssRoom.pcm.closePeer(peerId); } catch (_) {}
+  }
+
+  _ssUpdateIndicator(false);
+  _ssShowOverlay(false);
+}
+
 function _ssJoinAsViewer() {
   if (!_ssInitialised || _ssIsPresenting) return null;
   if (_ssRoom) {
@@ -485,17 +568,12 @@ function _ssJoinAsViewer() {
     localStream: null,
     receiveOnly: true,
     onTrack:     _ssOnTrack,
+    onScreenShareStop: function(peerId) {
+      _ssTeardownRemoteSession(peerId, 'stop-signal');
+    },
     onPeerLeft:  function(peerId) {
       console.info('[ScreenShare] Peer left screenSignaling:', peerId.slice(0,6));
-      if (_ssRemotePeerId && peerId !== _ssRemotePeerId && peerId !== _ssPresenterUid) {
-        return;
-      }
-      _ssRemoteStream = null;
-      _ssRemotePeerId = null;
-      _ssPresenterUid = null;
-      _ssPresenterName = null;
-      _ssUpdateIndicator(false);
-      _ssShowOverlay(false);
+      _ssTeardownRemoteSession(peerId, 'peer-left');
     },
   }).then(function(room) {
     _ssRoom = room;
@@ -510,13 +588,36 @@ function _ssJoinAsViewer() {
   return _ssJoinPromise;
 }
 
-function _ssAttachVideoStream(video, stream) {
+function _ssAttachVideoStream(video, stream, track) {
   if (!video || !stream) return;
   video.muted = true;
   video.autoplay = true;
   video.playsInline = true;
-  if (video.srcObject !== stream) {
+
+  var needsRebind = (video.srcObject !== stream) || (track && track.kind === 'video' && video.videoWidth === 0);
+  if (needsRebind) {
+    if (video.srcObject === stream) {
+      // Force Chromium to re-evaluate newly added video tracks on an existing MediaStream
+      video.srcObject = null;
+    }
     video.srcObject = stream;
+  }
+
+  if (!video._ssDiagBound) {
+    video._ssDiagBound = true;
+    video.addEventListener('loadedmetadata', function() {
+      console.info('[ScreenShare] Remote video metadata loaded:', video.videoWidth + 'x' + video.videoHeight);
+    });
+    video.addEventListener('playing', function() {
+      console.info('[ScreenShare] Remote video playing:', video.videoWidth + 'x' + video.videoHeight);
+    });
+    video.addEventListener('stalled', function() {
+      console.warn('[ScreenShare] Remote video stalled.');
+    });
+    video.addEventListener('error', function() {
+      var err = video.error;
+      console.error('[ScreenShare] Remote video element error:', err ? (err.code + ' ' + err.message) : 'unknown');
+    });
   }
 
   var playRemote = function() {
@@ -524,6 +625,7 @@ function _ssAttachVideoStream(video, stream) {
     var p = video.play();
     if (p && typeof p.catch === 'function') {
       p.catch(function(e) {
+        if (e.name === 'AbortError') return;
         console.warn('[ScreenShare] Remote video play() blocked/failed:', e.name, e.message);
         if (e.name === 'NotAllowedError') {
           var resumeOnGesture = function() {
@@ -562,14 +664,7 @@ function _ssOnTrack(peerId, stream, track) {
     track._ssEndedHooked = true;
     track.addEventListener('ended', function() {
       console.info('[ScreenShare] Remote video track ended from', peerId.slice(0,6));
-      if (_ssRemotePeerId === peerId && !_ssIsPresenting) {
-        _ssRemoteStream = null;
-        _ssRemotePeerId = null;
-        _ssPresenterUid = null;
-        _ssPresenterName = null;
-        _ssUpdateIndicator(false);
-        _ssShowOverlay(false);
-      }
+      _ssTeardownRemoteSession(peerId, 'track-ended');
     });
   }
 
@@ -578,7 +673,7 @@ function _ssOnTrack(peerId, stream, track) {
   if (!_ssIsPresenting) _ssShowOverlay(true, resolvedName, false);
   var video = document.getElementById('screen-share-video');
   if (video) {
-    _ssAttachVideoStream(video, stream);
+    _ssAttachVideoStream(video, stream, track);
   }
 
   // Keep shared tab/system audio separate from the muted preview video so

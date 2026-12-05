@@ -456,14 +456,9 @@ body {
   background: rgba(15, 23, 42, 0.96);
   display: flex;
   flex-direction: column;
-  transition: width 0.22s cubic-bezier(0.16, 1, 0.3, 1),
-              height 0.22s cubic-bezier(0.16, 1, 0.3, 1),
-              top 0.22s cubic-bezier(0.16, 1, 0.3, 1),
-              left 0.22s cubic-bezier(0.16, 1, 0.3, 1),
-              right 0.22s cubic-bezier(0.16, 1, 0.3, 1),
-              border-radius 0.22s cubic-bezier(0.16, 1, 0.3, 1),
-              box-shadow 0.22s ease,
-              opacity 0.18s ease;
+  transition: transform 0.14s cubic-bezier(0.16, 1, 0.3, 1),
+              opacity 0.14s ease,
+              box-shadow 0.14s ease;
 }
 .media-overlay.media-dragging {
   transition: none !important;

@@ -476,11 +476,12 @@ const SignalManager = (function () {
    * @returns {Object}         Signal manager instance
    */
   function create(basePath, myUid, myName) {
-    const peerJoinedCallbacks = [];
-    const peerLeftCallbacks   = [];
-    const offerCallbacks      = [];
-    const answerCallbacks     = [];
-    const iceCallbacks        = [];
+    const peerJoinedCallbacks       = [];
+    const peerLeftCallbacks         = [];
+    const offerCallbacks            = [];
+    const answerCallbacks           = [];
+    const iceCallbacks              = [];
+    const screenShareStopCallbacks  = [];
 
     const knownPeers = {}; // { [uid]: { uid, online: true, ... } }
 
@@ -643,6 +644,12 @@ const SignalManager = (function () {
                 try { await cb(fromUid, candidate); } catch (err) { console.error('[SignalManager] ice candidate callback error:', err); }
               }
             }
+          } else if (type === 'screen-share-stop') {
+            if (fromUid) {
+              for (const cb of screenShareStopCallbacks) {
+                try { cb(fromUid, msg); } catch (err) { console.error('[SignalManager] screenShareStop callback error:', err); }
+              }
+            }
           }
         } catch (err) {
           console.error('[SignalManager] Failed to handle WebSocket message:', err);
@@ -796,6 +803,29 @@ const SignalManager = (function () {
       iceCallbacks.push(callback);
     }
 
+    /** Listen for explicit screen-share stop signals */
+    function onScreenShareStop(callback) {
+      screenShareStopCallbacks.push(callback);
+    }
+
+    /** Broadcast explicit screen-share stop signal to the signaling room */
+    function sendScreenShareStop(sessionGeneration) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({
+            type: 'screen-share-stop',
+            roomId: basePath,
+            uid: myUid,
+            sessionGeneration: sessionGeneration || null,
+          }));
+          return true;
+        } catch (err) {
+          console.warn('[SignalManager] sendScreenShareStop error:', err.message);
+        }
+      }
+      return false;
+    }
+
     /** Read current presence list (returns locally known peers) */
     async function getPresence() {
       return { ...knownPeers };
@@ -816,10 +846,11 @@ const SignalManager = (function () {
       }
       peerJoinedCallbacks.length = 0;
       peerLeftCallbacks.length   = 0;
-      offerCallbacks.length      = 0;
-      answerCallbacks.length     = 0;
-      iceCallbacks.length        = 0;
-      sendQueue.length           = 0;
+      offerCallbacks.length            = 0;
+      answerCallbacks.length           = 0;
+      iceCallbacks.length              = 0;
+      screenShareStopCallbacks.length  = 0;
+      sendQueue.length                 = 0;
       if (ws) {
         try { ws.close(); } catch (_) {}
         ws = null;
@@ -836,11 +867,11 @@ const SignalManager = (function () {
     }
 
     return {
-      sendOffer, sendAnswer, sendIceCandidate,
+      sendOffer, sendAnswer, sendIceCandidate, sendScreenShareStop,
       announcePresence, removePresence,
       isAlive, ensureConnected,
       onPeerJoined, onPeerLeft,
-      onOffer, onAnswer, onIceCandidate,
+      onOffer, onAnswer, onIceCandidate, onScreenShareStop,
       getPresence, getPeerName,
       cleanup,
     };
@@ -1182,6 +1213,24 @@ const PeerConnectionManager = (function () {
       Object.keys(peerConnections).forEach(closePeer);
     }
 
+    /** Detach and clear all local sender tracks without throwing */
+    async function clearLocalTracks() {
+      _stream = null;
+      for (const [peerId, pc] of Object.entries(peerConnections)) {
+        if (!pc || pc.signalingState === 'closed') continue;
+        const senders = pc.getSenders ? pc.getSenders() : [];
+        for (const sender of senders) {
+          try {
+            if (sender.replaceTrack) await sender.replaceTrack(null);
+          } catch (_) {}
+          try {
+            pc.removeTrack(sender);
+          } catch (_) {}
+        }
+        console.info(`[PCM:${myUid.slice(0,6)}] Cleared ${senders.length} local sender track(s) for ${peerId.slice(0,6)}`);
+      }
+    }
+
     /** Replace the local stream on all existing peer connections (track swap, no renegotiation) */
     async function replaceLocalStream(newStream) {
       _stream = newStream;
@@ -1261,6 +1310,7 @@ const PeerConnectionManager = (function () {
       closeAll,
       replaceLocalStream,
       addLocalStream,
+      clearLocalTracks,
       upgradeToActive,
       getPeer,
       getPeerIds,
@@ -1369,7 +1419,7 @@ const RoomManager = (function () {
    * @returns {Object} { signal, pcm, leave() }
    */
   async function join(opts) {
-    const { roomPath, myUid, myName, localStream, onTrack, onPeerLeft, receiveOnly } = opts;
+    const { roomPath, myUid, myName, localStream, onTrack, onPeerLeft, onScreenShareStop, receiveOnly } = opts;
     const _ro = receiveOnly || false;
 
     // WebRTC signaling now travels over the app's WebSocket server and does
@@ -1435,6 +1485,14 @@ const RoomManager = (function () {
       pcm.closePeer(peerId);
       if (typeof onPeerLeft === 'function') onPeerLeft(peerId);
     });
+
+    if (typeof onScreenShareStop === 'function') {
+      signal.onScreenShareStop((fromUid, msg) => {
+        console.info(`[RoomManager] ← screen-share-stop from ${fromUid.slice(0,6)}`);
+        pcm.closePeer(fromUid);
+        onScreenShareStop(fromUid, msg);
+      });
+    }
 
     // Announce our presence.
     // For active peers: this triggers onPeerJoined on all existing peers → they connectToPeer(us).
