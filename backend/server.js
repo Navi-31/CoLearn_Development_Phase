@@ -238,6 +238,7 @@ function isOriginAllowed(origin) {
       hostname === '::1' ||
       hostname.endsWith('.localhost') ||
       hostname.endsWith('.tunnel.to') ||
+      hostname.endsWith('.ts.net') ||
       hostname.endsWith('.trycloudflare.com') ||
       hostname.endsWith('.ngrok.io') ||
       hostname.endsWith('.ngrok-free.app') ||
@@ -279,6 +280,7 @@ const corsOptions = {
   ],
   exposedHeaders: ['Content-Length', 'X-Request-Id'],
   credentials: true,
+  maxAge: 600,
   optionsSuccessStatus: 200,
 };
 

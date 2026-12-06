@@ -900,6 +900,7 @@ function getPublicFirebaseConfig(req, res) {
   const apiKey      = (process.env.FIREBASE_API_KEY || '').trim();
   const databaseURL = (process.env.FIREBASE_DATABASE_URL || `https://${projectId}-default-rtdb.firebaseio.com`).trim();
 
+  res.setHeader('Cache-Control', 'no-store');
   return res.json({
     success: true,
     firebase: {
