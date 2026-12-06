@@ -491,6 +491,7 @@ body {
   inset: 0 !important;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   max-width: none;
   max-height: none;
   border: 0;
@@ -645,6 +646,28 @@ body {
     height: 48px !important;
     min-height: 48px !important;
     max-height: 48px !important;
+  }
+  #screen-share-overlay #screen-share-header {
+    padding: 0.45rem 0.65rem !important;
+    gap: 0.4rem !important;
+  }
+  #screen-share-overlay #screen-share-header button {
+    padding: 0.3rem 0.45rem !important;
+  }
+  #screen-share-overlay #screen-share-header button span:last-child {
+    display: none;
+  }
+  #screen-share-overlay #screen-share-video-wrap {
+    padding: 0.35rem !important;
+  }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .media-overlay.media-floating {
+    top: var(--media-top, 10px) !important;
+    height: min(240px, calc(100dvh - 20px)) !important;
+  }
+  #screen-share-overlay #screen-share-video-wrap {
+    padding: 0.35rem !important;
   }
 }
 

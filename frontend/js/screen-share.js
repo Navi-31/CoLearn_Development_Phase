@@ -152,6 +152,22 @@ function toggleScreenShare() {
   return startScreenShare();
 }
 
+function _ssShowCapabilityFallback(errInfo) {
+  if (!errInfo) return;
+  var icon = '📺';
+  if (errInfo.code === 'insecure-context' || errInfo.reason === 'insecure-context') icon = '🔒';
+  else if (errInfo.code === 'permission-denied') icon = '🚫';
+  else if (errInfo.code === 'cancelled') {
+    if (typeof showToast === 'function') showToast('main-toast', '📺 Screen sharing cancelled.', 'dark');
+    return;
+  }
+
+  var msg = errInfo.message || 'Screen sharing is unavailable in this browser.';
+  if (typeof showToast === 'function') {
+    showToast('main-toast', icon + ' ' + msg, 'dark');
+  }
+}
+
 /* ── Public: startScreenShare ────────────────────────────────── */
 async function startScreenShare() {
   if (!_ssInitialised) {
@@ -165,8 +181,32 @@ async function startScreenShare() {
 
   if (_ssIsPresenting) return;
 
-  // If this client joined as a passive viewer during suite initialization,
-  // wait for that socket to be ready before replacing it with the sender.
+  // Synchronous capability check before any await so unsupported mobile browsers
+  // get an accurate explanation (without falsely blaming HTTPS) and normal
+  // calls / remote screen viewing remain unaffected.
+  if (typeof MediaManager.getDisplayMediaCapability === 'function') {
+    var cap = MediaManager.getDisplayMediaCapability();
+    if (!cap.supported) {
+      _ssShowCapabilityFallback(cap);
+      return;
+    }
+  }
+
+  // Invoke getDisplayMedia() directly from the user gesture before awaiting
+  // signaling cleanup, preserving mobile browser user-activation requirements.
+  console.info('[ScreenShare] Requesting display media…');
+  console.log('[ScreenRTC] starting screen share');
+  var capturedStream = await MediaManager.getDisplayMedia();
+  if (!capturedStream) {
+    var lastErr = (typeof MediaManager.getLastDisplayMediaError === 'function')
+      ? MediaManager.getLastDisplayMediaError()
+      : null;
+    if (lastErr) {
+      _ssShowCapabilityFallback(lastErr);
+    }
+    return;
+  }
+
   if (_ssJoinPromise) await _ssJoinPromise.catch(function() {});
 
   // Prevent duplicate streams: if already presenting, clean up prior stream first
@@ -174,14 +214,7 @@ async function startScreenShare() {
     await stopScreenShare();
   }
 
-  // ── Acquire screen stream ──────────────────────────────────
-  console.info('[ScreenShare] Requesting display media…');
-  console.log('[ScreenRTC] starting screen share');
-  _ssStream = await MediaManager.getDisplayMedia();
-  if (!_ssStream) {
-    console.info('[ScreenShare] Display media cancelled or denied.');
-    return;
-  }
+  _ssStream = capturedStream;
   var vt = _ssStream.getVideoTracks()[0];
   if (!vt || vt.readyState !== 'live') {
     console.error('[ScreenShare] Acquired display stream has no live video track.');
@@ -252,6 +285,9 @@ async function startScreenShare() {
     });
   } catch (error) {
     console.error('[ScreenShare] Could not join share signaling room:', error.message);
+    if (typeof showToast === 'function') {
+      showToast('main-toast', '📺 Screen captured, but WebRTC transmission failed to connect. Please try again.', 'dark');
+    }
     _ssStartPending = false;
     if (sessionGeneration === _ssSessionGeneration) await stopScreenShare();
     else if (_ssInitialised) _ssJoinAsViewer();
@@ -1154,4 +1190,16 @@ if (document.readyState === 'loading') {
   _initScreenShareFullscreenHandlers();
   _initDraggableMediaWindows();
 }
+
+function _reclampVisibleMediaOverlays() {
+  document.querySelectorAll('[data-media-window]').forEach(function(overlay) {
+    if (!overlay.classList.contains('hidden')) {
+      _clampMediaOverlayToViewport(overlay);
+    }
+  });
+}
+window.addEventListener('resize', _reclampVisibleMediaOverlays);
+window.addEventListener('orientationchange', function() {
+  setTimeout(_reclampVisibleMediaOverlays, 120);
+});
 

@@ -241,50 +241,146 @@ const MediaManager = (function () {
     return null;
   }
 
+  let _lastDisplayMediaError = null;
+
+  /**
+   * Feature-detect display capture capability without relying solely on user-agent sniffing.
+   * Distinguishes insecure context, Permissions Policy, and unsupported browser APIs.
+   */
+  function getDisplayMediaCapability() {
+    const isSecure = Boolean(window.isSecureContext);
+    const hasMediaDevices = typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices);
+    const hasGetDisplayMedia = hasMediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function';
+
+    let policyAllowed = true;
+    try {
+      const pp = document.permissionsPolicy || document.featurePolicy;
+      if (pp && typeof pp.allowsFeature === 'function') {
+        policyAllowed = pp.allowsFeature('display-capture') !== false;
+      }
+    } catch (_) {}
+
+    if (!isSecure) {
+      return {
+        supported: false,
+        reason: 'insecure-context',
+        isSecureContext: false,
+        hasGetDisplayMedia,
+        policyAllowed,
+        message: 'Screen sharing requires a secure HTTPS (or localhost) connection.',
+      };
+    }
+
+    if (!policyAllowed) {
+      return {
+        supported: false,
+        reason: 'permissions-policy',
+        isSecureContext: true,
+        hasGetDisplayMedia,
+        policyAllowed: false,
+        message: 'Screen sharing is blocked by this page’s Permissions Policy.',
+      };
+    }
+
+    if (!hasGetDisplayMedia) {
+      return {
+        supported: false,
+        reason: 'unsupported-api',
+        isSecureContext: true,
+        hasGetDisplayMedia: false,
+        policyAllowed,
+        message: 'This browser does not support screen capture (availability depends on your browser and OS). You can still join calls and view shared screens from other participants.',
+      };
+    }
+
+    return {
+      supported: true,
+      reason: 'supported',
+      isSecureContext: true,
+      hasGetDisplayMedia: true,
+      policyAllowed: true,
+      message: 'Screen sharing is supported.',
+    };
+  }
+
+  function getLastDisplayMediaError() {
+    return _lastDisplayMediaError;
+  }
+
   /**
    * Request screen capture for screen sharing.
-   * Returns the MediaStream or null if cancelled/denied.
+   * Must be invoked directly from a genuine user gesture.
+   * Returns the MediaStream or null if unsupported/cancelled/denied.
    */
   async function getDisplayMedia() {
-    if (!window.isSecureContext) {
-      const secureMsg = 'Screen sharing requires HTTPS or localhost. Open CoLearn using https://… or http://localhost:3000.';
-      console.warn('[MediaManager] Screen sharing unavailable in an insecure context.', {
-        protocol: location.protocol,
-        hostname: location.hostname,
+    _lastDisplayMediaError = null;
+    const cap = getDisplayMediaCapability();
+    if (!cap.supported) {
+      _lastDisplayMediaError = { code: cap.reason, message: cap.message };
+      console.warn('[MediaManager] Display capture unavailable:', {
+        reason: cap.reason,
+        isSecureContext: cap.isSecureContext,
+        hasGetDisplayMedia: cap.hasGetDisplayMedia,
+        policyAllowed: cap.policyAllowed,
       });
-      if (typeof showToast === 'function') {
-        showToast('main-toast', '🔒 Screen sharing requires HTTPS or localhost.', 'dark');
-      }
       return null;
     }
-    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
-      const unsupportedMsg = 'This browser does not provide screen sharing. Open CoLearn in a current desktop browser over HTTPS.';
-      console.warn('[MediaManager] navigator.mediaDevices.getDisplayMedia is unavailable.');
-      if (typeof showToast === 'function') showToast('main-toast', '📺 ' + unsupportedMsg, 'dark');
-      return null;
-    }
+
+    const richConstraints = {
+      video: {
+        frameRate: { ideal: 30, max: 60 },
+        width: { ideal: 1920 },
+        height: { ideal: 1080 },
+      },
+      audio: true,
+    };
+
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          frameRate:      { ideal: 30, max: 60 },
-          width:          { ideal: 1920 },
-          height:         { ideal: 1080 },
-        },
-        // Browsers provide display audio when the selected surface supports it
-        // (for example, a Chrome tab with "Share tab audio" enabled).
-        audio: true,
-      });
+      const stream = await navigator.mediaDevices.getDisplayMedia(richConstraints);
       console.info('[MediaManager] Display stream acquired.');
       return stream;
     } catch (err) {
-      if (err.name === 'NotAllowedError') {
-        console.info('[MediaManager] Screen share cancelled by user.');
+      // Some mobile/embedded browsers reject audio:true or high-res video constraints;
+      // retry once with minimal supported constraints while still in user-gesture chain.
+      if (err && (err.name === 'OverconstrainedError' || err.name === 'TypeError' || err.name === 'NotSupportedError')) {
+        try {
+          const fallbackStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+          console.info('[MediaManager] Display stream acquired with basic video-only constraints.');
+          return fallbackStream;
+        } catch (fallbackErr) {
+          err = fallbackErr;
+        }
+      }
+
+      const errName = (err && err.name) || 'Error';
+      const errMsg = (err && err.message) || '';
+
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+        const lower = errMsg.toLowerCase();
+        const isOsOrPolicyDenied = lower.includes('permission') || lower.includes('denied by system') || lower.includes('policy');
+        _lastDisplayMediaError = {
+          code: isOsOrPolicyDenied ? 'permission-denied' : 'cancelled',
+          message: isOsOrPolicyDenied
+            ? 'Screen capture permission was denied by your browser or OS settings.'
+            : 'Screen sharing was cancelled.',
+        };
+        console.info('[MediaManager] Display capture not granted:', _lastDisplayMediaError.code);
+      } else if (errName === 'NotSupportedError') {
+        _lastDisplayMediaError = {
+          code: 'os-restricted',
+          message: 'Screen capture is not supported or is restricted by this browser or operating system. You can still view shared screens from others.',
+        };
+        console.warn('[MediaManager] Display capture unsupported by OS/browser:', errName);
+      } else if (errName === 'AbortError') {
+        _lastDisplayMediaError = {
+          code: 'cancelled',
+          message: 'Screen capture was cancelled before starting.',
+        };
+        console.info('[MediaManager] Display capture aborted.');
       } else {
         const msg = _describeMediaError(err, 'screen');
-        console.warn('[MediaManager] Screen capture error:', msg);
-        if (typeof showToast === 'function') {
-          showToast('main-toast', `📺 ${msg}`, 'dark');
-        }
+        _lastDisplayMediaError = { code: 'capture-failed', message: msg };
+        console.warn('[MediaManager] Screen capture error:', errName, msg);
       }
       return null;
     }
@@ -361,7 +457,16 @@ const MediaManager = (function () {
     }
   }
 
-  return { getMicrophone, getCameraAndMic, getDisplayMedia, createSilentAudioTrack, createBlackVideoTrack, stopStream };
+  return {
+    getMicrophone,
+    getCameraAndMic,
+    getDisplayMedia,
+    getDisplayMediaCapability,
+    getLastDisplayMediaError,
+    createSilentAudioTrack,
+    createBlackVideoTrack,
+    stopStream,
+  };
 })();
 
 window.MediaManager = MediaManager;
