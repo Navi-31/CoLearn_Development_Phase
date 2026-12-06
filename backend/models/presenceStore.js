@@ -21,10 +21,12 @@ function pruneSuite(suiteId, now = Date.now()) {
   if (!users) return false;
 
   let changed = false;
+  let expiredSessions = 0;
   for (const [uid, rec] of users.entries()) {
     for (const [sid, ts] of rec.sessions.entries()) {
       if (now - ts > PRESENCE_TTL_MS) {
         rec.sessions.delete(sid);
+        expiredSessions++;
         changed = true;
       }
     }
@@ -32,6 +34,10 @@ function pruneSuite(suiteId, now = Date.now()) {
       users.delete(uid);
       changed = true;
     }
+  }
+
+  if (expiredSessions > 0) {
+    console.info(`[PresenceStore] Pruned ${expiredSessions} stale session(s) in suite ${suiteId}`);
   }
 
   if (users.size === 0) {

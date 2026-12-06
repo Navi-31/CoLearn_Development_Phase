@@ -783,8 +783,11 @@ wss.on('connection', (ws) => {
         const roomNames = videoRoomNames.get(roomId);
         const existingWs = room.get(uid);
         if (existingWs && existingWs !== ws) {
+          console.info(`[WS] Duplicate participant session replaced: uid=${uid.slice(0, 8)} room=${roomId}`);
           room.delete(uid);
           try { existingWs.close(1000, 'replaced'); } catch (_) {}
+        } else if (isSameSocketRejoin) {
+          console.info(`[WS] Duplicate join ignored on same socket: uid=${uid.slice(0, 8)} room=${roomId}`);
         }
 
         if (!isSameSocketRejoin) {

@@ -603,19 +603,42 @@ const SignalManager = (function () {
     const knownPeers = {}; // { [uid]: { uid, online: true, ... } }
 
     const suiteId = (basePath.split('/')[1] || '').trim();
+    const _diagRegistry = window._colearnWsStates = window._colearnWsStates || {};
 
     let ws = null;
+    let connState = 'disconnected'; // 'disconnected' | 'connecting' | 'connected' | 'joined' | 'reconnecting' | 'closed'
     let isConnected = false;
     let isJoined = false;
     let manuallyClosed = false;
     let reconnectTimer = null;
     let reconnectAttempt = 0;
     let pingInterval = null;
+    let missedPongs = 0;
+    let lastPongAt = 0;
+    let lastError = null;
     let joinPromise = null;
     let resolveJoin = null;
     let rejectJoin = null;
     let joinTimeout = null;
     const sendQueue = [];
+
+    function _setConnState(nextState, detail) {
+      if (connState !== nextState) {
+        console.info(`[SignalManager] State ${connState} → ${nextState} (room=${basePath}${detail ? ', ' + detail : ''})`);
+      }
+      connState = nextState;
+      _diagRegistry[basePath] = {
+        roomPath: basePath,
+        suiteId,
+        uid: myUid ? myUid.slice(0, 8) : '',
+        state: nextState,
+        reconnectAttempt,
+        queuedMessages: sendQueue.length,
+        lastPongAt,
+        lastError,
+        updatedAt: Date.now(),
+      };
+    }
 
     function _stopHeartbeat() {
       if (pingInterval) {
@@ -626,11 +649,20 @@ const SignalManager = (function () {
 
     function _startHeartbeat() {
       _stopHeartbeat();
+      missedPongs = 0;
+      lastPongAt = Date.now();
       pingInterval = setInterval(() => {
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          try {
-            ws.send(JSON.stringify({ type: 'ping' }));
-          } catch (_) {}
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        if (missedPongs >= 2) {
+          console.warn(`[SignalManager] Stale WebSocket detected (missed ${missedPongs} pongs, room=${basePath}) — forcing reconnect.`);
+          try { ws.close(4000, 'heartbeat-timeout'); } catch (_) {}
+          return;
+        }
+        try {
+          missedPongs++;
+          ws.send(JSON.stringify({ type: 'ping' }));
+        } catch (err) {
+          console.warn(`[SignalManager] Heartbeat ping failed (room=${basePath}):`, err.message);
         }
       }, 25000);
     }
@@ -639,7 +671,7 @@ const SignalManager = (function () {
       if (manuallyClosed || reconnectTimer) return;
       const delay = Math.min(1000 * Math.pow(2, reconnectAttempt), 10000);
       reconnectAttempt++;
-      console.info(`[SignalManager] Scheduling WebSocket reconnect in ${delay}ms (attempt ${reconnectAttempt}, room=${suiteId})`);
+      _setConnState('reconnecting', `attempt=${reconnectAttempt}, delay=${delay}ms`);
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
         if (!manuallyClosed) {
@@ -675,18 +707,21 @@ const SignalManager = (function () {
 
       const url = _getWsUrl();
       if (!url) {
+        lastError = 'WebSocket signaling URL not configured';
+        _setConnState('disconnected', 'no-url');
         console.warn(`[SignalManager] Cannot connect WebSocket: signaling URL is not configured (room=${suiteId})`);
         return;
       }
-      console.info(`[SignalManager] Connecting to WebSocket: ${url} (room=${suiteId})`);
+      _setConnState('connecting');
       const currentSocket = new WebSocket(url);
       ws = currentSocket;
 
       currentSocket.onopen = () => {
         if (ws !== currentSocket) return;
-        console.info(`[SignalManager] WebSocket connected to ${url}`);
         isConnected = true;
         reconnectAttempt = 0;
+        lastError = null;
+        _setConnState('connected');
         _startHeartbeat();
 
         // Send join message
@@ -707,6 +742,8 @@ const SignalManager = (function () {
       };
 
       currentSocket.onmessage = async (event) => {
+        missedPongs = 0;
+        lastPongAt = Date.now();
         try {
           const msg = JSON.parse(event.data);
           const { type, uid, fromUid, sdp, candidate } = msg;
@@ -715,6 +752,7 @@ const SignalManager = (function () {
             return;
           } else if (type === 'joined') {
             isJoined = true;
+            _setConnState('joined');
             if (joinTimeout) clearTimeout(joinTimeout);
             joinTimeout = null;
             const resolve = resolveJoin;
@@ -722,7 +760,6 @@ const SignalManager = (function () {
             rejectJoin = null;
             joinPromise = null;
             if (resolve) resolve(true);
-            console.info(`[SignalManager] Joined signaling room: ${msg.roomId || basePath}`);
           } else if (type === 'peer-joined') {
             const peerId = uid;
             if (peerId && peerId !== myUid) {
@@ -785,16 +822,17 @@ const SignalManager = (function () {
         }
       };
 
-      currentSocket.onclose = () => {
+      currentSocket.onclose = (ev) => {
         if (ws === currentSocket) {
           ws = null;
         } else {
           return;
         }
         _stopHeartbeat();
-        console.info('[SignalManager] WebSocket closed');
         isConnected = false;
         isJoined = false;
+        const closeDetail = `code=${ev && ev.code ? ev.code : 0}, clean=${Boolean(ev && ev.wasClean)}`;
+        _setConnState(manuallyClosed ? 'closed' : 'disconnected', closeDetail);
         if (joinTimeout) clearTimeout(joinTimeout);
         joinTimeout = null;
         const reject = rejectJoin;
@@ -807,15 +845,24 @@ const SignalManager = (function () {
         }
       };
 
-      currentSocket.onerror = (err) => {
-        console.error('[SignalManager] WebSocket error:', err);
+      currentSocket.onerror = () => {
+        lastError = 'WebSocket transport error';
+        _setConnState(connState, 'error');
+        console.error(`[SignalManager] WebSocket error (room=${basePath})`);
       };
     }
 
     function _sendRaw(msgObj) {
       if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify(msgObj));
-      } else {
+        try {
+          ws.send(JSON.stringify(msgObj));
+        } catch (err) {
+          console.warn(`[SignalManager] Send failed for ${msgObj && msgObj.type}:`, err.message);
+        }
+      } else if (msgObj && msgObj.type !== 'ping') {
+        if (sendQueue.length >= 50) {
+          sendQueue.shift();
+        }
         sendQueue.push(msgObj);
         if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
           _connectWs();
@@ -1014,10 +1061,14 @@ const SignalManager = (function () {
       isConnected = false;
     }
 
+    function getConnectionState() {
+      return connState;
+    }
+
     return {
       sendOffer, sendAnswer, sendIceCandidate, sendScreenShareStop, sendCallSignal,
       announcePresence, removePresence,
-      isAlive, ensureConnected,
+      isAlive, ensureConnected, getConnectionState,
       onPeerJoined, onPeerLeft,
       onOffer, onAnswer, onIceCandidate, onScreenShareStop, onCallSignal,
       getPresence, getPeerName,
@@ -1146,6 +1197,10 @@ const PeerConnectionManager = (function () {
         signal.sendIceCandidate(peerId, event.candidate).catch(e => {
           console.warn(`[PCM:${myUid.slice(0,6)}] sendIceCandidate error:`, e.message);
         });
+      };
+
+      pc.onicecandidateerror = event => {
+        console.warn(`[PCM:${myUid.slice(0,6)}] ICE candidate error (${peerId.slice(0,6)}): code=${event.errorCode || 'N/A'} ${event.errorText || ''}`);
       };
 
       // ── Connection state monitoring ──────────────────────────
