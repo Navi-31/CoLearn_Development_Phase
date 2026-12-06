@@ -13,6 +13,14 @@
  */
 
 /* ── Shared fetch helper ─────────────────────────────────── */
+function _createApiError(message, category, status, url) {
+  const err = new Error(message);
+  err.category = category || 'UNKNOWN';
+  if (status !== undefined) err.status = status;
+  if (url) err.url = url;
+  return err;
+}
+
 async function apiFetch(path, options = {}) {
   // Await centralized configuration readiness before dispatching API requests
   if (typeof window.ensureConfigReady === 'function') {
@@ -24,11 +32,17 @@ async function apiFetch(path, options = {}) {
   // Guard against unconfigured production backend
   if (window.CONFIG && window.CONFIG.IS_PRODUCTION && !window.CONFIG.API_BASE) {
     const configError = '❌ Production backend URL is not configured. Please ensure frontend/config/public.json has a valid backendUrl.';
-    console.error('[CoLearn API]', configError);
-    throw new Error(configError);
+    console.error('[CoLearn API]', { category: 'CONFIG_MISSING', configError });
+    throw _createApiError(configError, 'CONFIG_MISSING');
   }
 
   const base = (window.CONFIG && window.CONFIG.API_BASE) || '';
+  if (window.CONFIG && window.CONFIG.MIXED_CONTENT_BLOCKED) {
+    const mixedMsg = `❌ Mixed-content blocked: HTTPS frontend cannot connect to HTTP backend (${base}). Use an HTTPS backend URL (e.g. Tailscale Serve/Funnel or Tunnelto).`;
+    console.error('[CoLearn API]', { category: 'MIXED_CONTENT', base });
+    throw _createApiError(mixedMsg, 'MIXED_CONTENT', undefined, base);
+  }
+
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
   const url = `${base}${cleanPath}`;
 
@@ -45,7 +59,10 @@ async function apiFetch(path, options = {}) {
     } catch (_) {}
   }
 
-  const credentialsMode = options.credentials || (window.CONFIG && window.CONFIG.IS_CROSS_ORIGIN ? 'include' : 'same-origin');
+  // CoLearn uses Bearer token / X-FS-UID headers (no cookies), so 'same-origin'
+  // avoids mobile cross-site cookie/ITP blocks on cross-origin requests.
+  const credentialsMode = options.credentials || 'same-origin';
+  const method = (options.method || 'GET').toUpperCase();
 
   const defaults = {
     headers: {
@@ -59,7 +76,7 @@ async function apiFetch(path, options = {}) {
   // For GET requests with a uid-based route, append uid to query string
   // so requireAuth can extract it from req.query
   let finalUrl = url;
-  if (uid && options.method === 'GET' && !url.includes('uid=')) {
+  if (uid && method === 'GET' && !url.includes('uid=')) {
     const sep = url.includes('?') ? '&' : '?';
     finalUrl = `${url}${sep}uid=${encodeURIComponent(uid)}`;
   }
@@ -71,43 +88,66 @@ async function apiFetch(path, options = {}) {
     headers: { ...defaults.headers, ...(options.headers || {}) },
   };
 
-  try {
-    const res = await fetch(finalUrl, config);
-    // Parse JSON even on non-2xx so error bodies reach the caller
-    let data;
+  const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : 12000;
+  const maxAttempts = method === 'GET' ? 2 : 1;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    const attemptConfig = controller ? { ...config, signal: controller.signal } : config;
+
     try {
-      data = await res.json();
-    } catch (_) {
-      data = {
-        success: false,
-        error: res.statusText ? `Server returned status ${res.status}: ${res.statusText}` : `Server returned HTTP ${res.status}`,
-        message: res.statusText ? `Server returned status ${res.status}: ${res.statusText}` : `Server returned HTTP ${res.status}`,
-      };
-    }
+      const res = await fetch(finalUrl, attemptConfig);
+      if (timer) clearTimeout(timer);
 
-    // If the server says auth is required and we have a stored session,
-    // it means the uid was invalid — clear session to avoid infinite loops
-    if (!data.success && res.status === 401 && uid) {
-      console.warn('[CoLearn API] 401 on authenticated request — session may be stale');
-    }
+      // Parse JSON even on non-2xx so error bodies reach the caller
+      let data;
+      try {
+        data = await res.json();
+      } catch (_) {
+        data = {
+          success: false,
+          status: res.status,
+          error: res.statusText ? `Server returned status ${res.status}: ${res.statusText}` : `Server returned HTTP ${res.status}`,
+          message: res.statusText ? `Server returned status ${res.status}: ${res.statusText}` : `Server returned HTTP ${res.status}`,
+        };
+      }
 
-    return data;
-  } catch (err) {
-    if (err.message && err.message.startsWith('❌')) {
-      throw err;
+      if (!res.ok) {
+        console.warn('[CoLearn API] HTTP error →', { path: cleanPath, status: res.status, base });
+      }
+
+      // If the server says auth is required and we have a stored session,
+      // it means the uid was invalid — clear session to avoid infinite loops
+      if (!data.success && res.status === 401 && uid) {
+        console.warn('[CoLearn API] 401 on authenticated request — session may be stale');
+      }
+
+      return data;
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      const isAbort = err && (err.name === 'AbortError' || String(err.message).toLowerCase().includes('abort'));
+
+      if (attempt < maxAttempts) {
+        console.warn(`[CoLearn API] GET ${cleanPath} attempt ${attempt} failed (${isAbort ? 'timeout' : err.message}), retrying…`);
+        continue;
+      }
+
+      if (err.category) throw err;
+      const isProd = window.CONFIG && window.CONFIG.IS_PRODUCTION;
+      const category = isAbort ? 'TIMEOUT' : 'NETWORK_OR_CORS';
+      const message = isAbort
+        ? `❌ Request to backend server (${base || 'configured endpoint'}) timed out after ${Math.round(timeoutMs / 1000)}s. Please check your mobile network or Tailscale/tunnel connection.`
+        : (isProd
+            ? `❌ Cannot connect to backend server at ${base || 'configured endpoint'}. Please check your network, Tailscale/tunnel status, or CORS settings.`
+            : `❌ Cannot connect to server at ${base}.\n` +
+              `Make sure:\n` +
+              `  • The backend server is running (npm run dev in /backend)\n` +
+              `  • Both devices are on the same Wi-Fi / LAN network\n` +
+              `  • No firewall is blocking port ${(base.split(':').pop() || '3000')}`);
+      console.error('[CoLearn API] Request failure →', { url: finalUrl, category, detail: err.message });
+      throw _createApiError(message, category, undefined, finalUrl);
     }
-    // Network-level failure (server down, wrong IP, firewall, CORS blocked)
-    const isProd = window.CONFIG && window.CONFIG.IS_PRODUCTION;
-    const message = isProd
-      ? `❌ Cannot connect to backend server at ${base || 'configured endpoint'}. Please check your connection or CORS settings.`
-      : `❌ Cannot connect to server at ${base}.\n` +
-        `Make sure:\n` +
-        `  • The backend server is running (npm run dev in /backend)\n` +
-        `  • Both devices are on the same Wi-Fi / LAN network\n` +
-        `  • No firewall is blocking port ${(base.split(':').pop() || '3000')}`;
-    console.error('[CoLearn API] Network error →', finalUrl, err.message);
-    // Re-throw enriched error so view-layer catch blocks display it
-    throw new Error(message);
   }
 }
 
