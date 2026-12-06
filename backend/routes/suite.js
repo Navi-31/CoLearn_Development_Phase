@@ -16,9 +16,23 @@ const requireAuth = require('../middleware/requireAuth');
 const inviteStore = require('../models/inviteStore');
 const presenceStore = require('../models/presenceStore');
 
-/* ── Auth helper ──────────────────────────────────────────────── */
+/* ── Auth & Error Helpers ─────────────────────────────────────── */
 function getCallerUid(req) {
   return (req.verifiedUid || req.headers['x-fs-uid'] || (req.body && req.body.uid) || (req.query && req.query.uid) || '').trim();
+}
+
+function sendSuiteError(res, context, err) {
+  const code = String((err && err.code) || '').toUpperCase();
+  const msg = String((err && err.message) || '');
+  const isTransient = code === '14' || code === 'UNAVAILABLE' || code === 'DEADLINE_EXCEEDED' ||
+    code === 'ABORTED' || code === 'ETIMEDOUT' || code === 'ECONNRESET' ||
+    msg.toUpperCase().includes('UNAVAILABLE') || msg.toUpperCase().includes('DEADLINE_EXCEEDED');
+  const status = isTransient ? 503 : 500;
+  console.error(`[suite] ${context} error:`, code || 'ERR', msg);
+  return res.status(status).json({
+    success: false,
+    error: isTransient ? 'Database temporarily unavailable. Please retry.' : 'Internal server error.',
+  });
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -59,8 +73,7 @@ router.get('/suite/:suiteId', requireAuth, async (req, res) => {
     };
     return res.json({ success: true, suite });
   } catch (err) {
-    console.error('[suite] GET /suite/:id error:', err.message);
-    return res.status(500).json({ success: false, error: 'Internal server error.' });
+    return sendSuiteError(res, 'GET /suite/:id', err);
   }
 });
 
@@ -828,8 +841,7 @@ router.get('/suite/:suiteId/presence', requireAuth, async (req, res) => {
     const presence = presenceStore.getSuitePresence(suiteId);
     return res.json({ success: true, presence, serverTime: Date.now() });
   } catch (err) {
-    console.error('[suite] GET /presence error:', err.message);
-    return res.status(500).json({ success: false, error: 'Internal server error.' });
+    return sendSuiteError(res, 'GET /presence', err);
   }
 });
 
@@ -881,8 +893,7 @@ router.post('/suite/:suiteId/presence', requireAuth, async (req, res) => {
 
     return res.json({ success: true, presence, serverTime: Date.now() });
   } catch (err) {
-    console.error('[suite] POST /presence error:', err.message);
-    return res.status(500).json({ success: false, error: 'Internal server error.' });
+    return sendSuiteError(res, 'POST /presence', err);
   }
 });
 

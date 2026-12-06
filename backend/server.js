@@ -658,33 +658,119 @@ function sanitizePeerDisplayName(rawName) {
   return trimmed.slice(0, 80);
 }
 
+function safeWsSend(socket, payload) {
+  if (!socket || socket.readyState !== 1) return false;
+  try {
+    socket.send(typeof payload === 'string' ? payload : JSON.stringify(payload));
+    return true;
+  } catch (err) {
+    console.warn('[WS] Safe send failed:', err.message);
+    return false;
+  }
+}
+
+function cleanupWsMembership(ws, roomId, uid) {
+  if (!roomId || !uid) return;
+  const room = videoRooms.get(roomId);
+  if (!room || room.get(uid) !== ws) return;
+
+  room.delete(uid);
+  const roomNames = videoRoomNames.get(roomId);
+  if (roomNames) roomNames.delete(uid);
+
+  const leftPayload = JSON.stringify({ type: 'peer-left', uid });
+  for (const [peerUid, peerWs] of room) {
+    if (peerUid === uid) continue;
+    safeWsSend(peerWs, leftPayload);
+  }
+
+  if (room.size === 0) {
+    videoRooms.delete(roomId);
+    videoRoomNames.delete(roomId);
+  }
+  console.log(`[WS] ${uid.slice(0, 8)} left room ${roomId}`);
+}
+
+const WS_HEARTBEAT_MS = 30000;
+const wsHeartbeatInterval = setInterval(() => {
+  for (const client of wss.clients) {
+    if (client.isAlive === false) {
+      console.warn('[WS] Terminating stale WebSocket client (missed heartbeat)');
+      try { client.terminate(); } catch (_) {}
+      continue;
+    }
+    client.isAlive = false;
+    try {
+      if (client.readyState === 1) client.ping();
+    } catch (_) {}
+  }
+}, WS_HEARTBEAT_MS);
+
+if (typeof wsHeartbeatInterval.unref === 'function') {
+  wsHeartbeatInterval.unref();
+}
+
+wss.on('close', () => {
+  clearInterval(wsHeartbeatInterval);
+});
+
 wss.on('connection', (ws) => {
+  ws.isAlive = true;
   console.log('[WS] Video signaling client connected');
 
   let roomId = null;
   let uid = null;
   let displayName = '';
 
+  ws.on('pong', () => {
+    ws.isAlive = true;
+  });
+
   ws.on('message', (raw) => {
+    ws.isAlive = true;
     try {
       const message = JSON.parse(raw.toString());
+      if (!message || typeof message !== 'object' || typeof message.type !== 'string') {
+        return;
+      }
 
       if (message.type === 'ping') {
-        if (ws.readyState === 1) {
-          ws.send(JSON.stringify({ type: 'pong' }));
-        }
+        safeWsSend(ws, { type: 'pong' });
         return;
       }
 
       if (message.type === 'join') {
-        roomId = String(message.roomId || '');
-        uid = String(message.uid || '');
-        displayName = sanitizePeerDisplayName(message.name);
+        const nextRoomId = String(message.roomId || '').trim();
+        let nextUid = String(message.uid || '').trim();
+        const nextDisplayName = sanitizePeerDisplayName(message.name);
 
-        if (!roomId || !uid) {
-          ws.close(1008, 'roomId and uid required');
+        if (!nextRoomId || !nextUid) {
+          try { ws.close(1008, 'roomId and uid required'); } catch (_) {}
           return;
         }
+
+        // Verify optional session token if supplied on join without logging credentials
+        if (typeof message.token === 'string' && message.token.trim()) {
+          const verified = requireAuth.verifySessionToken(message.token.trim());
+          if (verified && verified.uid && verified.uid !== nextUid) {
+            console.warn(`[WS] Rejected mismatched uid on join for room ${nextRoomId}`);
+            try { ws.close(1008, 'Authentication identity mismatch'); } catch (_) {}
+            return;
+          }
+          if (verified && verified.uid) {
+            nextUid = verified.uid;
+          }
+        }
+
+        // If this socket was already in a different room/uid, leave the old room cleanly first
+        if (roomId && uid && (roomId !== nextRoomId || uid !== nextUid)) {
+          cleanupWsMembership(ws, roomId, uid);
+        }
+
+        const isSameSocketRejoin = (roomId === nextRoomId && uid === nextUid);
+        roomId = nextRoomId;
+        uid = nextUid;
+        displayName = nextDisplayName;
 
         if (!videoRooms.has(roomId)) {
           videoRooms.set(roomId, new Map());
@@ -697,24 +783,27 @@ wss.on('connection', (ws) => {
         const roomNames = videoRoomNames.get(roomId);
         const existingWs = room.get(uid);
         if (existingWs && existingWs !== ws) {
+          room.delete(uid);
           try { existingWs.close(1000, 'replaced'); } catch (_) {}
         }
 
-        for (const [peerUid, peerWs] of room) {
-          if (peerUid === uid) continue;
+        if (!isSameSocketRejoin) {
+          for (const [peerUid, peerWs] of room) {
+            if (peerUid === uid) continue;
 
-          if (peerWs.readyState === 1) {
-            ws.send(JSON.stringify({
-              type: 'peer-joined',
-              uid: peerUid,
-              name: roomNames.get(peerUid) || '',
-            }));
+            if (peerWs && peerWs.readyState === 1) {
+              safeWsSend(ws, {
+                type: 'peer-joined',
+                uid: peerUid,
+                name: roomNames.get(peerUid) || '',
+              });
 
-            peerWs.send(JSON.stringify({
-              type: 'peer-joined',
-              uid,
-              name: displayName,
-            }));
+              safeWsSend(peerWs, {
+                type: 'peer-joined',
+                uid,
+                name: displayName,
+              });
+            }
           }
         }
 
@@ -726,7 +815,7 @@ wss.on('connection', (ws) => {
         }
 
         console.log(`[WS] ${uid.slice(0, 8)} joined room ${roomId}`);
-        ws.send(JSON.stringify({ type: 'joined', roomId }));
+        safeWsSend(ws, { type: 'joined', roomId });
         return;
       }
 
@@ -744,9 +833,7 @@ wss.on('connection', (ws) => {
         });
         for (const [peerUid, peerWs] of room) {
           if (peerUid === uid) continue;
-          if (peerWs && peerWs.readyState === 1) {
-            peerWs.send(payload);
-          }
+          safeWsSend(peerWs, payload);
         }
         console.log(`[WS] ${uid.slice(0, 8)} broadcast screen-share-stop in ${roomId}`);
         return;
@@ -772,44 +859,41 @@ wss.on('connection', (ws) => {
         if (message.targetUid) {
           const destWs = room.get(message.targetUid);
           if (!destWs || destWs.readyState !== 1) {
-            console.warn(`[WS] Call target unavailable: ${message.targetUid} (${message.type})`);
-            if (ws.readyState === 1) {
-              ws.send(JSON.stringify({
-                type: 'call-unavailable',
-                targetUid: message.targetUid,
-                callId: message.callId || null,
-                callType: message.callType || null,
-                fromUid: message.targetUid,
-              }));
-            }
+            console.warn(`[WS] Call target unavailable: ${String(message.targetUid).slice(0, 8)} (${message.type})`);
+            safeWsSend(ws, {
+              type: 'call-unavailable',
+              targetUid: message.targetUid,
+              callId: message.callId || null,
+              callType: message.callType || null,
+              fromUid: message.targetUid,
+            });
             return;
           }
-          destWs.send(JSON.stringify(callEnvelope));
+          safeWsSend(destWs, callEnvelope);
         } else {
           const serialized = JSON.stringify(callEnvelope);
           for (const [peerUid, peerWs] of room) {
             if (peerUid === uid) continue;
-            if (peerWs && peerWs.readyState === 1) {
-              peerWs.send(serialized);
-            }
+            safeWsSend(peerWs, serialized);
           }
         }
         console.log(`[WS] ${uid.slice(0, 8)} relayed ${message.type} in ${roomId}`);
         return;
       }
 
-      const targetUid = message.targetUid;
+      const targetUid = typeof message.targetUid === 'string' ? message.targetUid.trim() : '';
+      if (!targetUid) return;
       const targetWs = room.get(targetUid);
 
       if (!targetWs || targetWs.readyState !== 1) {
-        console.warn(`[WS] Target unavailable: ${targetUid}`);
+        console.warn(`[WS] Target unavailable: ${targetUid.slice(0, 8)}`);
         return;
       }
 
-      targetWs.send(JSON.stringify({
+      safeWsSend(targetWs, {
         ...message,
         fromUid: uid,
-      }));
+      });
 
     } catch (err) {
       console.error('[WS] Invalid message:', err.message);
@@ -817,35 +901,12 @@ wss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
-    if (!roomId || !uid) return;
-
-    const room = videoRooms.get(roomId);
-
-    if (room && room.get(uid) === ws) {
-      room.delete(uid);
-      const roomNames = videoRoomNames.get(roomId);
-      if (roomNames) roomNames.delete(uid);
-
-      for (const peerWs of room.values()) {
-        if (peerWs.readyState === 1) {
-          peerWs.send(JSON.stringify({
-            type: 'peer-left',
-            uid,
-          }));
-        }
-      }
-
-      if (room.size === 0) {
-        videoRooms.delete(roomId);
-        videoRoomNames.delete(roomId);
-      }
-    }
-
-    console.log(`[WS] ${uid.slice(0, 8)} disconnected`);
+    cleanupWsMembership(ws, roomId, uid);
   });
 
   ws.on('error', (err) => {
     console.error('[WS] Client error:', err.message);
+    cleanupWsMembership(ws, roomId, uid);
   });
 });
 

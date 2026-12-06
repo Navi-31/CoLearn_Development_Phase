@@ -68,12 +68,21 @@ router.post('/invite/invalidate', inviteSendLimiter,     requireAuth, invalidate
  * Clients connect here to receive real-time member-list pushes.
  * On first connect, sends the current member list from Firestore.
  */
-const { db } = require('../config/firebase');
+const { auth, db } = require('../config/firebase');
 const presenceStore = require('../models/presenceStore');
+
+function isTransientFirestoreError(err) {
+  if (!err) return false;
+  const code = String(err.code || '').toUpperCase();
+  const msg = String(err.message || '').toUpperCase();
+  return code === '14' || code === 'UNAVAILABLE' || code === 'DEADLINE_EXCEEDED' ||
+    code === 'ABORTED' || code === 'ETIMEDOUT' || code === 'ECONNRESET' ||
+    msg.includes('UNAVAILABLE') || msg.includes('DEADLINE_EXCEEDED') || msg.includes('ETIMEDOUT');
+}
 
 router.get('/suite/:id/members/stream', async (req, res) => {
   const suiteId = (req.params.id || '').trim();
-  if (!suiteId) { res.status(400).end(); return; }
+  if (!suiteId) { res.status(400).json({ success: false, error: 'Suite ID required.' }); return; }
 
   // Extract auth token / caller uid
   const authHeader = req.headers && (req.headers['authorization'] || req.headers['Authorization']);
@@ -81,8 +90,29 @@ router.get('/suite/:id/members/stream', async (req, res) => {
   if (!token && authHeader && authHeader.startsWith('Bearer ')) {
     token = authHeader.substring(7).trim();
   }
-  const session = token ? requireAuth.verifySessionToken(token) : null;
-  const callerUid = session ? session.uid : (req.query.uid || req.headers['x-fs-uid'] || '').trim();
+
+  let callerUid = '';
+  if (token) {
+    const session = requireAuth.verifySessionToken(token);
+    if (session && session.uid) {
+      callerUid = session.uid;
+    } else {
+      try {
+        const decoded = await auth.verifyIdToken(token);
+        callerUid = decoded.uid;
+      } catch (e) {
+        console.warn('[SSE] Token verification failed:', e.message);
+        return res.status(401).json({ success: false, error: 'Invalid or expired authorization token.' });
+      }
+    }
+  }
+
+  if (!callerUid) {
+    if (process.env.NODE_ENV === 'production') {
+      return res.status(401).json({ success: false, error: 'Authentication required.' });
+    }
+    callerUid = (req.query.uid || req.headers['x-fs-uid'] || '').trim();
+  }
 
   // Validate suite exists and caller has access
   let suiteData = null;
@@ -102,7 +132,12 @@ router.get('/suite/:id/members/stream', async (req, res) => {
       return res.status(403).json({ success: false, error: 'Forbidden: You are not a member of this suite.' });
     }
   } catch (err) {
-    return res.status(500).json({ success: false, error: 'Failed to access suite.' });
+    const status = isTransientFirestoreError(err) ? 503 : 500;
+    console.error(`[SSE] Failed to access suite ${suiteId}:`, err.code || 'ERR', err.message);
+    return res.status(status).json({
+      success: false,
+      error: status === 503 ? 'Database temporarily unavailable. Please retry.' : 'Failed to access suite.',
+    });
   }
 
   // SSE headers
@@ -170,15 +205,17 @@ router.get('/suite/:id/members/stream', async (req, res) => {
     try { res.write(': heartbeat\n\n'); } catch (_) { clearInterval(hb); }
   }, 25000);
 
-  // Cleanup on disconnect
-  req.on('close', () => {
+  // Cleanup on disconnect or socket error
+  const cleanupSseClient = () => {
     clearInterval(hb);
     const clients = inviteStore.sseClients.get(suiteId);
     if (clients) {
       clients.delete(res);
       if (clients.size === 0) inviteStore.sseClients.delete(suiteId);
     }
-  });
+  };
+  req.on('close', cleanupSseClient);
+  res.on('error', cleanupSseClient);
 });
 
 module.exports = router;
