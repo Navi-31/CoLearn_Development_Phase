@@ -117,12 +117,20 @@ function renderSuites(suites) {
 }
 
 /* ─ Load suites from Firestore ────────────────────────────────── */
+let _suitesLoadPromise = null;
+let _suitesLoadUid     = null;
+
 async function loadUserSuites() {
   const u = AppState.currentUser;
   if (!u || !u.uid) return;
 
+  if (_suitesLoadPromise && _suitesLoadUid === u.uid) {
+    return _suitesLoadPromise;
+  }
+
+  const reqUid = u.uid;
   const container = document.getElementById('suites-list');
-  if (container) {
+  if (container && !container.querySelector('.suite-btn')) {
     container.innerHTML = `
       <div class="col-span-full grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 p-2 animate-pulse" id="suites-skeleton-loader">
         <div class="h-28 bg-slate-200 dark:bg-slate-700/50 rounded-2xl border border-slate-200/50 dark:border-slate-700/50"></div>
@@ -131,35 +139,45 @@ async function loadUserSuites() {
       </div>`;
   }
 
-  try {
-    const data = await API.getSuites(u.uid);
-    if (data.success) {
-      renderSuites(data.suites || []);
-    } else {
+  _suitesLoadUid = reqUid;
+  _suitesLoadPromise = (async () => {
+    try {
+      const data = await API.getSuites(reqUid);
+      if (!AppState.currentUser || AppState.currentUser.uid !== reqUid) return;
+      if (data.success) {
+        renderSuites(data.suites || []);
+      } else {
+        renderSuites([]);
+        console.warn('[Dashboard] getSuites error:', data.error);
+        if (container && data.error) {
+          container.innerHTML = `
+            <div class="col-span-full p-6 text-center text-rose-500 bg-rose-50 dark:bg-rose-950/20 rounded-2xl border border-rose-200 dark:border-rose-900/30">
+              <p class="font-semibold text-sm">⚠️ Unable to load suites</p>
+              <p class="text-xs mt-1 text-slate-500 dark:text-slate-400">${escapeHtml(data.error)}</p>
+            </div>`;
+        }
+      }
+    } catch (err) {
+      if (!AppState.currentUser || AppState.currentUser.uid !== reqUid) return;
       renderSuites([]);
-      console.warn('[Dashboard] getSuites error:', data.error);
-      if (container && data.error) {
+      console.error('[Dashboard] Could not load suites:', err.message);
+      if (container) {
         container.innerHTML = `
           <div class="col-span-full p-6 text-center text-rose-500 bg-rose-50 dark:bg-rose-950/20 rounded-2xl border border-rose-200 dark:border-rose-900/30">
-            <p class="font-semibold text-sm">⚠️ Unable to load suites</p>
-            <p class="text-xs mt-1 text-slate-500 dark:text-slate-400">${data.error}</p>
+            <p class="font-semibold text-sm">⚠️ Connection Error</p>
+            <p class="text-xs mt-1 text-slate-500 dark:text-slate-400">${escapeHtml(err.message || 'Unable to connect to the backend server.')}</p>
           </div>`;
       }
+      if (typeof showToast === 'function') {
+        showToast('main-toast', '⚠️ Connection error loading suites', 'dark');
+      }
+    } finally {
+      _suitesLoadPromise = null;
+      _suitesLoadUid = null;
     }
-  } catch (err) {
-    renderSuites([]);
-    console.error('[Dashboard] Could not load suites:', err.message);
-    if (container) {
-      container.innerHTML = `
-        <div class="col-span-full p-6 text-center text-rose-500 bg-rose-50 dark:bg-rose-950/20 rounded-2xl border border-rose-200 dark:border-rose-900/30">
-          <p class="font-semibold text-sm">⚠️ Connection Error</p>
-          <p class="text-xs mt-1 text-slate-500 dark:text-slate-400">${err.message || 'Unable to connect to the backend server.'}</p>
-        </div>`;
-    }
-    if (typeof showToast === 'function') {
-      showToast('main-toast', '⚠️ Connection error loading suites', 'dark');
-    }
-  }
+  })();
+
+  return _suitesLoadPromise;
 }
 
 /* ─ Open an existing suite ────────────────────────────────────── */

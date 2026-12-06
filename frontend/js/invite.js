@@ -545,16 +545,29 @@ function getSseListenerInfo() {
       }
     }
 
+    // Compute lightweight render signature to avoid redundant DOM rebuilds
+    const memberSig = displayMembers.map((m) => {
+      const online = !!(presenceMap[m.uid] && presenceMap[m.uid].online) || (isSelfInActiveSuite && m.uid === currentUid);
+      return `${m.uid || ''}:${m.name || ''}:${m.isHost ? 1 : 0}:${m.isAdmin ? 1 : 0}:${online ? 1 : 0}`;
+    }).join('|');
+
     // Update sidebar members list
     const sidebar = document.getElementById('sidebar-members-list');
     
     // Update Member Count in Header
     const headerTitle = document.getElementById('ws-sidebar-header-title');
     if (headerTitle) {
-      headerTitle.textContent = `Members (${displayMembers.length})`;
+      const nextHeader = `Members (${displayMembers.length})`;
+      if (headerTitle.textContent !== nextHeader) {
+        headerTitle.textContent = nextHeader;
+      }
     }
 
-    if (sidebar) {
+    let didUpdateDom = false;
+
+    if (sidebar && sidebar.dataset.renderSig !== memberSig) {
+      sidebar.dataset.renderSig = memberSig;
+      didUpdateDom = true;
       const avatarColors = [
         'background:linear-gradient(135deg,var(--fl-accent-dark),var(--fl-accent))',
         'background:linear-gradient(135deg,#17a2b8,#0f7a8c)',
@@ -607,7 +620,9 @@ function getSseListenerInfo() {
 
     // Update member grid in ws-state-invite (the main panel)
     const memberGrid = document.querySelector('#ws-state-invite .section-label + div[style*="grid"]');
-    if (memberGrid && displayMembers.length > 0) {
+    if (memberGrid && displayMembers.length > 0 && memberGrid.dataset.renderSig !== memberSig) {
+      memberGrid.dataset.renderSig = memberSig;
+      didUpdateDom = true;
       const avatarColorsGrid = ['', 'background:linear-gradient(135deg,#17a2b8,#0f7a8c)', 'background:linear-gradient(135deg,#28a745,#1e7e34)', 'background:linear-gradient(135deg,#ffc107,#d39e00);color:#212529'];
 
       memberGrid.innerHTML = displayMembers.map((m, i) => {
@@ -643,7 +658,7 @@ function getSseListenerInfo() {
       sidebarInviteBtn.style.display = isHostOrAdmin ? '' : 'none';
     }
 
-    if (typeof window._patchMemberCards === 'function') {
+    if (didUpdateDom && typeof window._patchMemberCards === 'function') {
       window._patchMemberCards();
     }
 }

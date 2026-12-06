@@ -69,8 +69,13 @@ function fileGridInit() {
   const pendingList = document.getElementById('pending-docs-list');
   if (pendingList && !pendingList._flObserving) {
     pendingList._flObserving = true;
+    let _flMutationRaf = null;
     const mo = new MutationObserver(() => {
-      renderFileGrid(_flCurrentFiles);
+      if (_flMutationRaf) return;
+      _flMutationRaf = requestAnimationFrame(() => {
+        _flMutationRaf = null;
+        renderFileGrid(_flCurrentFiles);
+      });
     });
     mo.observe(pendingList, { childList: true, subtree: true });
   }
@@ -85,8 +90,11 @@ function fileGridInit() {
     });
   }
 
-  // Close context menu on outside click
-  document.addEventListener('click', _closeFileCtxMenu);
+  // Close context menu on outside click (bind once)
+  if (!window._flDocClickBound) {
+    window._flDocClickBound = true;
+    document.addEventListener('click', _closeFileCtxMenu);
+  }
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -352,16 +360,20 @@ function renderFileGrid(files) {
   });
 
   const categorized = _categorizeFiles(sorted);
+  const gridSig = `${_flCurrentSuiteId || ''}:${driveConnected ? 1 : 0}:` +
+    sorted.map(f => `${f.id || f.fileId || ''}:${f.fileName || f.name || ''}:${f.uploadedAt || ''}`).join('|');
 
   // Render Screen 1: Microsoft Start 2x2 Category Overview in #ms-category-grid (Documents view)
   const docsGrid = document.getElementById('ms-category-grid');
-  if (docsGrid) {
+  if (docsGrid && docsGrid.dataset.renderSig !== gridSig) {
+    docsGrid.dataset.renderSig = gridSig;
     docsGrid.innerHTML = _buildStartGridHtml(categorized, false);
   }
 
   // Also render into Suite Overview's #ws-file-category-grid
   const overviewGrid = document.getElementById('ws-file-category-grid');
-  if (overviewGrid) {
+  if (overviewGrid && overviewGrid.dataset.renderSig !== gridSig) {
+    overviewGrid.dataset.renderSig = gridSig;
     overviewGrid.innerHTML = _buildStartGridHtml(categorized, true);
   }
 

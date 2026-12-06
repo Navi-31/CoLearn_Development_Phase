@@ -282,6 +282,9 @@ body {
   box-shadow: var(--shadow-modal);
   width: 100%;
   max-width: 520px;
+  max-height: calc(100dvh - 2rem);
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   animation: slideUp 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -292,6 +295,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-shrink: 0;
 }
 .modal-title {
   font-size: 1.125rem;
@@ -303,6 +307,8 @@ body {
 }
 .modal-body {
   padding: 1.5rem;
+  overflow-y: auto;
+  min-height: 0;
   max-height: calc(85vh - 120px);
   overflow-y: auto;
 }
