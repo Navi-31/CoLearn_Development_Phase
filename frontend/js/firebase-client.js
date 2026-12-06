@@ -34,12 +34,59 @@
     );
   }
 
-  function setupFirebaseServices() {
+  const _fbInitStatus = {
+    sdkLoaded: false,
+    configSource: 'placeholder',
+    firebaseConfigured: false,
+    authReady: false,
+    persistenceMode: 'unknown',
+    lastError: null,
+    lastErrorCategory: null,
+  };
+
+  window.getFirebaseInitStatus = function () {
+    return Object.assign({}, _fbInitStatus, {
+      backendUrl: (window.CONFIG && window.CONFIG.API_BASE) || '',
+      hasAuth: Boolean(window.fsAuth),
+    });
+  };
+
+  async function _configureAuthPersistence(auth) {
+    if (!auth || typeof auth.setPersistence !== 'function' || typeof firebase === 'undefined' || !firebase.auth || !firebase.auth.Auth || !firebase.auth.Auth.Persistence) {
+      _fbInitStatus.persistenceMode = 'default';
+      return;
+    }
+    const modes = [
+      { key: 'LOCAL', val: firebase.auth.Auth.Persistence.LOCAL },
+      { key: 'SESSION', val: firebase.auth.Auth.Persistence.SESSION },
+      { key: 'NONE', val: firebase.auth.Auth.Persistence.NONE },
+    ];
+    for (let i = 0; i < modes.length; i++) {
+      try {
+        await auth.setPersistence(modes[i].val);
+        _fbInitStatus.persistenceMode = modes[i].key;
+        return;
+      } catch (e) {
+        console.warn(`[CoLearn] Auth persistence ${modes[i].key} unavailable on this browser:`, e.message);
+      }
+    }
+  }
+
+  async function setupFirebaseServices() {
     // ── Firebase Auth ───────────────────────────────────────────
     try {
       window.fsAuth = firebase.auth();
+      await _configureAuthPersistence(window.fsAuth);
+      if (typeof window.fsAuth.authStateReady === 'function') {
+        try {
+          await window.fsAuth.authStateReady();
+        } catch (_) {}
+      }
+      _fbInitStatus.authReady = true;
     } catch (e) {
       console.warn('[CoLearn] Firebase Auth init failed:', e.message);
+      _fbInitStatus.lastError = e.message;
+      _fbInitStatus.lastErrorCategory = 'AUTH_INIT_FAILED';
       window.fsAuth = undefined;
     }
 
@@ -73,8 +120,12 @@
     try {
       if (typeof firebase === 'undefined' || !firebase.initializeApp) {
         console.warn('[CoLearn] Firebase SDK scripts not loaded yet.');
+        _fbInitStatus.sdkLoaded = false;
+        _fbInitStatus.lastError = 'Firebase SDK scripts not loaded.';
+        _fbInitStatus.lastErrorCategory = 'SDK_NOT_LOADED';
         return false;
       }
+      _fbInitStatus.sdkLoaded = true;
 
       if (firebase.apps && firebase.apps.length > 0) {
         const currentApp = firebase.app();
@@ -83,7 +134,8 @@
           currentApp.options.apiKey === config.apiKey &&
           currentApp.options.projectId === config.projectId
         ) {
-          setupFirebaseServices();
+          await setupFirebaseServices();
+          _fbInitStatus.firebaseConfigured = window.isFirebaseConfigured();
           return true;
         }
 
@@ -94,10 +146,13 @@
       }
 
       firebase.initializeApp(config);
-      setupFirebaseServices();
-      return true;
+      await setupFirebaseServices();
+      _fbInitStatus.firebaseConfigured = window.isFirebaseConfigured();
+      return _fbInitStatus.firebaseConfigured;
     } catch (e) {
       console.error('[CoLearn] Firebase client SDK initialization failed:', e.message);
+      _fbInitStatus.lastError = e.message;
+      _fbInitStatus.lastErrorCategory = 'FIREBASE_INIT_ERROR';
       return false;
     }
   };
@@ -116,9 +171,24 @@
    * If running with placeholders, fetches the public client config from backend /api/config/firebase.
    */
   window.ensureFirebaseClientReady = async function () {
+    if (typeof window.ensureConfigReady === 'function') {
+      try {
+        await window.ensureConfigReady();
+      } catch (_) {}
+    }
+
     let currentConfig = getActiveConfig();
-    if (!isPlaceholderConfig(currentConfig) && window.fsAuth) {
-      return true;
+    if (!isPlaceholderConfig(currentConfig)) {
+      if (!window.fsAuth || !_fbInitStatus.authReady) {
+        await window.initFirebaseClient(currentConfig);
+      }
+      if (window.isFirebaseConfigured()) {
+        _fbInitStatus.configSource = 'inline-or-public-json';
+        _fbInitStatus.firebaseConfigured = true;
+        _fbInitStatus.lastError = null;
+        _fbInitStatus.lastErrorCategory = null;
+        return true;
+      }
     }
 
     if (_configFetchPromise) {
@@ -128,21 +198,29 @@
     _configFetchPromise = (async () => {
       try {
         if (typeof apiFetch === 'function') {
-          const cfgRes = await apiFetch('/api/config/firebase');
+          const cfgRes = await apiFetch('/api/config/firebase', { method: 'GET' });
           if (cfgRes && cfgRes.success && cfgRes.firebase && !isPlaceholderConfig(cfgRes.firebase)) {
             window.__FIREBASE_CONFIG__ = cfgRes.firebase;
             if (window.CONFIG) window.CONFIG.FIREBASE = cfgRes.firebase;
             activeConfig = cfgRes.firebase;
+            _fbInitStatus.configSource = 'backend-api';
+            _fbInitStatus.lastError = null;
+            _fbInitStatus.lastErrorCategory = null;
             await window.initFirebaseClient(cfgRes.firebase);
             return window.isFirebaseConfigured();
           }
+          _fbInitStatus.lastError = (cfgRes && cfgRes.error) || 'Backend returned empty Firebase Web API key.';
+          _fbInitStatus.lastErrorCategory = 'MISSING_FIREBASE_API_KEY';
         }
       } catch (e) {
         console.warn('[CoLearn] Could not fetch Firebase public config from backend:', e.message);
+        _fbInitStatus.lastError = e.message;
+        _fbInitStatus.lastErrorCategory = e.category || 'BACKEND_UNREACHABLE';
       } finally {
         _configFetchPromise = null;
       }
-      return window.isFirebaseConfigured();
+      _fbInitStatus.firebaseConfigured = window.isFirebaseConfigured();
+      return _fbInitStatus.firebaseConfigured;
     })();
 
     return _configFetchPromise;

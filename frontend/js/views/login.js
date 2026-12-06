@@ -85,10 +85,18 @@ async function handleLogin() {
   }
 
   // Disable button during request
-  if (btn) { btn.disabled = true; btn.textContent = 'Logging in…'; }
+  const originalBtnText = btn ? (btn.dataset.origText || btn.textContent || 'Sign In') : 'Sign In';
+  if (btn) {
+    if (!btn.dataset.origText) btn.dataset.origText = originalBtnText;
+    btn.disabled = true;
+    btn.textContent = 'Logging in…';
+  }
 
   try {
-    // Ensure client SDK is ready with active configuration before attempting sign in
+    // Ensure public backend config and Firebase Client SDK are ready before sign-in
+    if (typeof window.ensureConfigReady === 'function') {
+      await window.ensureConfigReady().catch(() => {});
+    }
     if (typeof window.ensureFirebaseClientReady === 'function') {
       await window.ensureFirebaseClientReady().catch(() => {});
     }
@@ -99,10 +107,21 @@ async function handleLogin() {
       : (typeof window.fsAuth !== 'undefined' && window.fsAuth && typeof window.fsAuth.signInWithEmailAndPassword === 'function');
 
     if (!isConfigured) {
-      const errorMsg = '⚠️ Cannot connect to backend server or Firebase authentication service is not ready. Please ensure the backend server is running.';
-      console.warn('[Login] Firebase Client Auth service unavailable or using placeholder configuration.');
-      showTempError(alertEl, errorMsg, 6000);
-      if (btn) { btn.disabled = false; btn.textContent = 'Sign In'; }
+      const fbDiag = typeof window.getFirebaseInitStatus === 'function' ? window.getFirebaseInitStatus() : {};
+      const cfgDiag = typeof window.getCoLearnConfigDiagnostics === 'function' ? window.getCoLearnConfigDiagnostics() : {};
+      console.warn('[Login] Auth readiness check failed:', { fbDiag, cfgDiag });
+
+      let errorMsg = '⚠️ Firebase authentication service could not be initialized. Please check your connection and try again.';
+      if (cfgDiag.mixedContentBlocked || fbDiag.lastErrorCategory === 'MIXED_CONTENT') {
+        errorMsg = '🔒 Cannot connect from HTTPS page to an HTTP backend URL. Please configure an HTTPS backend URL in public.json.';
+      } else if (fbDiag.lastErrorCategory === 'TIMEOUT') {
+        errorMsg = `⏱️ Backend server at ${cfgDiag.apiBase || 'configured endpoint'} timed out. Please check your mobile network or Tailscale/tunnel connection.`;
+      } else if (fbDiag.lastErrorCategory === 'NETWORK_OR_CORS' || fbDiag.lastErrorCategory === 'BACKEND_UNREACHABLE' || fbDiag.lastErrorCategory === 'CONFIG_MISSING') {
+        errorMsg = `⚠️ Cannot reach backend server at ${cfgDiag.apiBase || 'configured endpoint'}. Please verify the backend is running and reachable from this device.`;
+      } else if (fbDiag.lastErrorCategory === 'MISSING_FIREBASE_API_KEY') {
+        errorMsg = '⚠️ Backend is reachable, but Firebase Web API key is not configured on the server.';
+      }
+      showTempError(alertEl, errorMsg, 7000);
       return;
     }
 
@@ -178,13 +197,20 @@ async function handleLogin() {
       showTempError(alertEl, errorMsg, 6000);
     }
   } catch (err) {
-    console.error('[Login] Request exception:', err);
-    // err.message contains full LAN guidance from api.js apiFetch()
-    const msg = (err && err.message && err.message.includes('Cannot connect'))
-      ? '⚠️ Cannot connect to server. Check that both devices are on the same Wi-Fi/LAN and the backend is running.'
-      : `⚠️ Login Error: ${err.message || 'Server unreachable'}`;
-    showTempError(alertEl, msg, 6000);
+    console.error('[Login] Request exception:', { category: err && err.category, message: err && err.message });
+    const isProd = window.CONFIG && window.CONFIG.IS_PRODUCTION;
+    let msg;
+    if (err && err.category) {
+      msg = err.message;
+    } else if (err && err.message && err.message.includes('Cannot connect')) {
+      msg = isProd
+        ? err.message
+        : '⚠️ Cannot connect to server. Check that both devices are on the same Wi-Fi/LAN and the backend is running.';
+    } else {
+      msg = `⚠️ Login Error: ${(err && err.message) || 'Server unreachable'}`;
+    }
+    showTempError(alertEl, msg, 7000);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = 'Submit'; }
+    if (btn) { btn.disabled = false; btn.textContent = originalBtnText; }
   }
 }
