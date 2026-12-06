@@ -114,46 +114,56 @@
     }
   }
 
+  let _initInFlightPromise = null;
+
   window.initFirebaseClient = async function (config) {
     if (!config || !config.apiKey) return false;
-    try {
-      if (typeof firebase === 'undefined' || !firebase.initializeApp) {
-        console.warn('[CoLearn] Firebase SDK scripts not loaded yet.');
-        _fbInitStatus.sdkLoaded = false;
-        _fbInitStatus.lastError = 'Firebase SDK scripts not loaded.';
-        _fbInitStatus.lastErrorCategory = 'SDK_NOT_LOADED';
-        return false;
-      }
-      _fbInitStatus.sdkLoaded = true;
+    if (_initInFlightPromise) {
+      return _initInFlightPromise;
+    }
+    _initInFlightPromise = (async () => {
+      try {
+        if (typeof firebase === 'undefined' || !firebase.initializeApp) {
+          console.warn('[CoLearn] Firebase SDK scripts not loaded yet.');
+          _fbInitStatus.sdkLoaded = false;
+          _fbInitStatus.lastError = 'Firebase SDK scripts not loaded.';
+          _fbInitStatus.lastErrorCategory = 'SDK_NOT_LOADED';
+          return false;
+        }
+        _fbInitStatus.sdkLoaded = true;
 
-      if (firebase.apps && firebase.apps.length > 0) {
-        const currentApp = firebase.app();
-        if (
-          currentApp.options &&
-          currentApp.options.apiKey === config.apiKey &&
-          currentApp.options.projectId === config.projectId
-        ) {
-          await setupFirebaseServices();
-          _fbInitStatus.firebaseConfigured = window.isFirebaseConfigured();
-          return true;
+        if (firebase.apps && firebase.apps.length > 0) {
+          const currentApp = firebase.app();
+          if (
+            currentApp.options &&
+            currentApp.options.apiKey === config.apiKey &&
+            currentApp.options.projectId === config.projectId
+          ) {
+            await setupFirebaseServices();
+            _fbInitStatus.firebaseConfigured = window.isFirebaseConfigured();
+            return true;
+          }
+
+          // Re-initialize with real credentials if previously on placeholder
+          try {
+            await currentApp.delete();
+          } catch (_) {}
         }
 
-        // Re-initialize with real credentials if previously on placeholder
-        try {
-          await currentApp.delete();
-        } catch (_) {}
+        firebase.initializeApp(config);
+        await setupFirebaseServices();
+        _fbInitStatus.firebaseConfigured = window.isFirebaseConfigured();
+        return _fbInitStatus.firebaseConfigured;
+      } catch (e) {
+        console.error('[CoLearn] Firebase client SDK initialization failed:', e.message);
+        _fbInitStatus.lastError = e.message;
+        _fbInitStatus.lastErrorCategory = 'FIREBASE_INIT_ERROR';
+        return false;
+      } finally {
+        _initInFlightPromise = null;
       }
-
-      firebase.initializeApp(config);
-      await setupFirebaseServices();
-      _fbInitStatus.firebaseConfigured = window.isFirebaseConfigured();
-      return _fbInitStatus.firebaseConfigured;
-    } catch (e) {
-      console.error('[CoLearn] Firebase client SDK initialization failed:', e.message);
-      _fbInitStatus.lastError = e.message;
-      _fbInitStatus.lastErrorCategory = 'FIREBASE_INIT_ERROR';
-      return false;
-    }
+    })();
+    return _initInFlightPromise;
   };
 
   window.isFirebaseConfigured = function () {

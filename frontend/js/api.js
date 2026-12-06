@@ -13,6 +13,39 @@
  */
 
 /* ── Shared fetch helper ─────────────────────────────────── */
+let _tokenRefreshPromise = null;
+
+async function _refreshFirebaseIdToken(forceRefresh = true) {
+  if (_tokenRefreshPromise) return _tokenRefreshPromise;
+  if (!window.fsAuth || !window.fsAuth.currentUser) return '';
+
+  _tokenRefreshPromise = (async () => {
+    try {
+      const freshToken = await window.fsAuth.currentUser.getIdToken(Boolean(forceRefresh));
+      if (freshToken && typeof AppState !== 'undefined') {
+        AppState.token = freshToken;
+        if (AppState.currentUser) AppState.currentUser.token = freshToken;
+      }
+      return freshToken || '';
+    } catch (e) {
+      console.warn('[CoLearn API] Firebase ID token refresh failed:', e.message);
+      return '';
+    } finally {
+      _tokenRefreshPromise = null;
+    }
+  })();
+
+  return _tokenRefreshPromise;
+}
+
+function _classifyHttpStatus(status) {
+  if (status === 401) return 'UNAUTHORIZED';
+  if (status === 403) return 'FORBIDDEN';
+  if (status >= 500) return 'SERVER_ERROR';
+  if (status >= 400) return 'CLIENT_ERROR';
+  return 'OK';
+}
+
 function _createApiError(message, category, status, url) {
   const err = new Error(message);
   err.category = category || 'UNKNOWN';
@@ -54,15 +87,14 @@ async function apiFetch(path, options = {}) {
     ? AppState.token
     : ((typeof AppState !== 'undefined' && AppState.currentUser && AppState.currentUser.token) ? AppState.currentUser.token : '');
   if (!token && window.fsAuth && window.fsAuth.currentUser) {
-    try {
-      token = await window.fsAuth.currentUser.getIdToken();
-    } catch (_) {}
+    token = await _refreshFirebaseIdToken(false);
   }
 
   // CoLearn uses Bearer token / X-FS-UID headers (no cookies), so 'same-origin'
   // avoids mobile cross-site cookie/ITP blocks on cross-origin requests.
   const credentialsMode = options.credentials || 'same-origin';
   const method = (options.method || 'GET').toUpperCase();
+  const isIdempotent = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
 
   const defaults = {
     headers: {
@@ -89,7 +121,7 @@ async function apiFetch(path, options = {}) {
   };
 
   const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : 12000;
-  const maxAttempts = method === 'GET' ? 2 : 1;
+  const maxAttempts = isIdempotent ? 2 : 1;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -99,6 +131,25 @@ async function apiFetch(path, options = {}) {
     try {
       const res = await fetch(finalUrl, attemptConfig);
       if (timer) clearTimeout(timer);
+
+      // Retry safe idempotent requests once on transient 502/503/504 gateway errors
+      if (isIdempotent && attempt < maxAttempts && (res.status === 502 || res.status === 503 || res.status === 504)) {
+        console.warn(`[CoLearn API] ${method} ${cleanPath} returned HTTP ${res.status}, retrying…`);
+        continue;
+      }
+
+      // Single-flight Firebase ID token refresh on 401 (one retry only)
+      if (res.status === 401 && !options._authRetried && window.fsAuth && window.fsAuth.currentUser) {
+        const refreshed = await _refreshFirebaseIdToken(true);
+        if (refreshed && refreshed !== token) {
+          console.info(`[CoLearn API] Refreshed Firebase ID token after 401; retrying ${method} ${cleanPath}`);
+          return apiFetch(path, {
+            ...options,
+            _authRetried: true,
+            headers: { ...(options.headers || {}), 'Authorization': `Bearer ${refreshed}` },
+          });
+        }
+      }
 
       // Parse JSON even on non-2xx so error bodies reach the caller
       let data;
@@ -114,14 +165,14 @@ async function apiFetch(path, options = {}) {
       }
 
       if (!res.ok) {
-        if (data && typeof data === 'object' && data.status === undefined) {
-          data.status = res.status;
+        const category = _classifyHttpStatus(res.status);
+        if (data && typeof data === 'object') {
+          if (data.status === undefined) data.status = res.status;
+          if (data.category === undefined) data.category = category;
         }
-        console.warn('[CoLearn API] HTTP error →', { path: cleanPath, status: res.status, base });
+        console.warn('[CoLearn API] HTTP error →', { path: cleanPath, method, status: res.status, category });
       }
 
-      // If the server says auth is required and we have a stored session,
-      // it means the uid was invalid — clear session to avoid infinite loops
       if (!data.success && res.status === 401 && uid) {
         console.warn('[CoLearn API] 401 on authenticated request — session may be stale');
       }
@@ -131,8 +182,8 @@ async function apiFetch(path, options = {}) {
       if (timer) clearTimeout(timer);
       const isAbort = err && (err.name === 'AbortError' || String(err.message).toLowerCase().includes('abort'));
 
-      if (attempt < maxAttempts) {
-        console.warn(`[CoLearn API] GET ${cleanPath} attempt ${attempt} failed (${isAbort ? 'timeout' : err.message}), retrying…`);
+      if (isIdempotent && attempt < maxAttempts) {
+        console.warn(`[CoLearn API] ${method} ${cleanPath} attempt ${attempt} failed (${isAbort ? 'timeout' : err.message}), retrying…`);
         continue;
       }
 
