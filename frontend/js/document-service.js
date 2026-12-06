@@ -1105,8 +1105,13 @@ function _resetDocViewer() {
  *  6. Subscribe Firestore onSnapshot AFTER REST render — skips initial snapshot
  *     to avoid duplicate rendering; only handles subsequent additions/removals.
  */
+var _driveLoadPromises = {};
+
 async function loadSuiteDriveFiles(suiteId) {
   if (!suiteId) return;
+  if (_driveLoadPromises[suiteId]) {
+    return _driveLoadPromises[suiteId];
+  }
 
   // Initialize caches for this suite if needed
   if (!_driveFilesBySuite[suiteId])    _driveFilesBySuite[suiteId]    = [];
@@ -1123,34 +1128,47 @@ async function loadSuiteDriveFiles(suiteId) {
     });
   }
 
-  try {
-    var data = await API.getDriveFiles(suiteId);
+  _driveLoadPromises[suiteId] = (async function () {
+    try {
+      var data = await API.getDriveFiles(suiteId);
 
-    // Race-condition guard: ignore if the user switched suites during the fetch
-    if (_currentSuiteId() !== suiteId) {
-      console.log('[DocumentService] Suite changed during fetch, discarding stale response for', suiteId);
-      return;
+      // Race-condition guard: ignore if the user switched suites during the fetch
+      if (_currentSuiteId() !== suiteId) {
+        console.log('[DocumentService] Suite changed during fetch, discarding stale response for', suiteId);
+        return;
+      }
+
+      if (data && data.success && Array.isArray(data.files)) {
+        _driveFilesBySuite[suiteId] = data.files;
+        var reg = {};
+        data.files.forEach(function (f) { reg[f.id] = f; });
+        _driveRegistryBySuite[suiteId] = reg;
+        renderDriveFiles(data.files, suiteId); // explicit suiteId — no stale closure
+      } else if (data && data.error && (!_driveFilesBySuite[suiteId] || _driveFilesBySuite[suiteId].length === 0)) {
+        if (typeof showToast === 'function') {
+          showToast('main-toast', '⚠️ Unable to load documents: ' + data.error, 'dark');
+        }
+      }
+    } catch (e) {
+      console.warn('[DocumentService] loadSuiteDriveFiles error:', e.message);
+      if ((!_driveFilesBySuite[suiteId] || _driveFilesBySuite[suiteId].length === 0) && typeof showToast === 'function') {
+        showToast('main-toast', '⚠️ Could not load suite documents. Please check your connection.', 'dark');
+      }
+    } finally {
+      delete _driveLoadPromises[suiteId];
     }
 
-    if (data && data.success && Array.isArray(data.files)) {
-      _driveFilesBySuite[suiteId] = data.files;
-      var reg = {};
-      data.files.forEach(function (f) { reg[f.id] = f; });
-      _driveRegistryBySuite[suiteId] = reg;
-      renderDriveFiles(data.files, suiteId); // explicit suiteId — no stale closure
+    // Subscribe Firestore realtime listener AFTER REST fetch + render.
+    // Skips initial snapshot to avoid re-rendering files we just fetched.
+    await _subscribeFirestoreFiles(suiteId);
+
+    // Fluent file grid hook — update categorized view if file-grid.js is loaded
+    if (typeof renderFileGrid === 'function') {
+      renderFileGrid(_driveFilesBySuite[suiteId] || []);
     }
-  } catch (e) {
-    console.warn('[DocumentService] loadSuiteDriveFiles error:', e.message);
-  }
+  })();
 
-  // Subscribe Firestore realtime listener AFTER REST fetch + render.
-  // Skips initial snapshot to avoid re-rendering files we just fetched.
-  await _subscribeFirestoreFiles(suiteId);
-
-  // Fluent file grid hook — update categorized view if file-grid.js is loaded
-  if (typeof renderFileGrid === 'function') {
-    renderFileGrid(_driveFilesBySuite[suiteId] || []);
-  }
+  return _driveLoadPromises[suiteId];
 }
 
 /* ══ Memoized function to group documents by fileType ══════════════ */
