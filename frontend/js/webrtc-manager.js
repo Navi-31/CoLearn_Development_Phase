@@ -1323,7 +1323,18 @@ const PeerConnectionManager = (function () {
       for (const peerId of peerList) {
         const pc = peerConnections[peerId];
         if (!pc || pc.connectionState === 'closed') continue;
-        newStream.getTracks().forEach(track => {
+        const senders = pc.getSenders();
+        for (const track of newStream.getTracks()) {
+          const sameTrackSender = senders.find(s => s.track && s.track.id === track.id);
+          if (sameTrackSender) continue;
+          const sameKindSender = senders.find(s => s.track && s.track.kind === track.kind);
+          if (sameKindSender) {
+            try {
+              await sameKindSender.replaceTrack(track);
+              console.info(`[PCM] replaceTrack(${track.kind}) → ${peerId.slice(0,6)}`);
+              continue;
+            } catch (_) {}
+          }
           try {
             pc.addTrack(track, newStream);
             console.info(`[PCM] addTrack(${track.kind}) → ${peerId.slice(0,6)}`);
@@ -1333,7 +1344,7 @@ const PeerConnectionManager = (function () {
               console.warn(`[PCM] addTrack error (${peerId.slice(0,6)}):`, e.message);
             }
           }
-        });
+        }
       }
     }
 

@@ -588,11 +588,59 @@ function _ssJoinAsViewer() {
   return _ssJoinPromise;
 }
 
+function _ssSetViewerStatus(mode, title, sub) {
+  var box = document.getElementById('ss-viewer-status');
+  if (!box) return;
+  if (mode === 'hidden') {
+    box.classList.add('hidden');
+    box.classList.remove('is-error');
+    return;
+  }
+  var titleEl = document.getElementById('ss-viewer-status-title');
+  var subEl = document.getElementById('ss-viewer-status-sub');
+  var iconEl = box.querySelector('.material-symbols-outlined');
+  box.classList.remove('hidden');
+  box.classList.toggle('is-error', mode === 'error');
+  if (iconEl) iconEl.textContent = mode === 'error' ? 'error_outline' : 'cast_connected';
+  if (titleEl) titleEl.textContent = title || (mode === 'error' ? 'Screen share unavailable' : 'Connecting to shared screen…');
+  if (subEl) subEl.textContent = sub || (mode === 'error' ? 'The stream ended or failed to connect.' : 'Waiting for video stream from presenter.');
+}
+
+function _ssSyncViewerAudioButton(hasAudio) {
+  var muteBtn = document.getElementById('btn-mute-screen-share-audio');
+  var audio = document.getElementById('screen-share-audio');
+  if (!muteBtn) return;
+  if (!hasAudio || _ssIsPresenting) {
+    muteBtn.style.display = 'none';
+    return;
+  }
+  var isMuted = Boolean(audio && audio.muted);
+  muteBtn.style.display = 'inline-flex';
+  muteBtn.title = isMuted ? 'Unmute shared audio' : 'Mute shared audio';
+  muteBtn.innerHTML = isMuted
+    ? '<span class="material-symbols-outlined text-sm">volume_off</span><span>Unmute</span>'
+    : '<span class="material-symbols-outlined text-sm">volume_up</span><span>Mute</span>';
+}
+
+function toggleScreenShareAudioMute() {
+  var audio = document.getElementById('screen-share-audio');
+  if (!audio) return;
+  audio.muted = !audio.muted;
+  _ssSyncViewerAudioButton(Boolean(audio.srcObject));
+}
+
+function closeScreenShareViewer() {
+  if (_ssIsPresenting) return;
+  var overlay = document.getElementById('screen-share-overlay');
+  if (overlay) overlay.classList.add('hidden');
+}
+
 function _ssAttachVideoStream(video, stream, track) {
   if (!video || !stream) return;
   video.muted = true;
   video.autoplay = true;
   video.playsInline = true;
+  video.style.display = 'block';
 
   var needsRebind = (video.srcObject !== stream) || (track && track.kind === 'video' && video.videoWidth === 0);
   if (needsRebind) {
@@ -603,13 +651,19 @@ function _ssAttachVideoStream(video, stream, track) {
     video.srcObject = stream;
   }
 
+  if (video.videoWidth > 0) {
+    _ssSetViewerStatus('hidden');
+  }
+
   if (!video._ssDiagBound) {
     video._ssDiagBound = true;
     video.addEventListener('loadedmetadata', function() {
       console.info('[ScreenShare] Remote video metadata loaded:', video.videoWidth + 'x' + video.videoHeight);
+      if (video.videoWidth > 0) _ssSetViewerStatus('hidden');
     });
     video.addEventListener('playing', function() {
       console.info('[ScreenShare] Remote video playing:', video.videoWidth + 'x' + video.videoHeight);
+      _ssSetViewerStatus('hidden');
     });
     video.addEventListener('stalled', function() {
       console.warn('[ScreenShare] Remote video stalled.');
@@ -617,6 +671,9 @@ function _ssAttachVideoStream(video, stream, track) {
     video.addEventListener('error', function() {
       var err = video.error;
       console.error('[ScreenShare] Remote video element error:', err ? (err.code + ' ' + err.message) : 'unknown');
+      if (!_ssIsPresenting) {
+        _ssSetViewerStatus('error', 'Unable to play shared screen', 'The remote video stream encountered a playback error.');
+      }
     });
   }
 
@@ -670,10 +727,14 @@ function _ssOnTrack(peerId, stream, track) {
 
   // The track is authoritative; show it even if RTDB presence was delayed or
   // unavailable for this viewer.
-  if (!_ssIsPresenting) _ssShowOverlay(true, resolvedName, false);
-  var video = document.getElementById('screen-share-video');
-  if (video) {
-    _ssAttachVideoStream(video, stream, track);
+  if (!_ssIsPresenting) {
+    var overlay = document.getElementById('screen-share-overlay');
+    var wasHidden = !overlay || overlay.classList.contains('hidden');
+    _ssShowOverlay(true, resolvedName, false);
+    if (!wasHidden) {
+      var video = document.getElementById('screen-share-video');
+      if (video) _ssAttachVideoStream(video, stream, track);
+    }
   }
 
   // Keep shared tab/system audio separate from the muted preview video so
@@ -682,6 +743,7 @@ function _ssOnTrack(peerId, stream, track) {
   if (audio) {
     var hasAudio = stream.getAudioTracks && stream.getAudioTracks().length > 0;
     audio.srcObject = hasAudio ? stream : null;
+    _ssSyncViewerAudioButton(hasAudio);
     if (hasAudio) {
       audio.play().catch(function(e) {
         console.warn('[ScreenShare] Shared audio autoplay blocked; waiting for user interaction:', e.name);
@@ -750,21 +812,39 @@ function _ssShowOverlay(show, presenterName, isOwner) {
   if (show && wasHidden && typeof window.setMediaOverlayMode === 'function') {
     window.setMediaOverlayMode(overlay.id, 'floating');
   }
+  if (!isOwner || !show) {
+    overlay.classList.remove('media-self-expanded');
+  }
   overlay.classList.toggle('hidden', !show);
 
   if (show) {
     _ssUpdateIndicator(true, presenterName, isOwner);
     var stopBtn = document.getElementById('btn-stop-screen-share');
     if (stopBtn) stopBtn.style.display = isOwner ? 'inline-flex' : 'none';
+    var closeViewerBtn = document.getElementById('btn-close-screen-share-viewer');
+    if (closeViewerBtn) closeViewerBtn.style.display = isOwner ? 'none' : 'inline-flex';
     var video = document.getElementById('screen-share-video');
-    if (video && isOwner && _ssStream && video.srcObject !== _ssStream) {
-      video.muted = true;
-      video.srcObject = _ssStream;
-      video.play().catch(function() {});
+    if (video && isOwner && _ssStream) {
+      _ssSetViewerStatus('hidden');
+      _ssSyncViewerAudioButton(false);
+      if (video.srcObject !== _ssStream) {
+        video.muted = true;
+        video.srcObject = _ssStream;
+        video.play().catch(function() {});
+      }
     } else if (video && !isOwner && _ssRemoteStream) {
-      _ssAttachVideoStream(video, _ssRemoteStream);
+      var vTrack = _ssRemoteStream.getVideoTracks ? _ssRemoteStream.getVideoTracks()[0] : null;
+      _ssAttachVideoStream(video, _ssRemoteStream, vTrack || null);
+      _ssSyncViewerAudioButton(Boolean(_ssRemoteStream.getAudioTracks && _ssRemoteStream.getAudioTracks().length));
+    } else if (!isOwner) {
+      _ssSetViewerStatus('waiting', 'Connecting to ' + (presenterName || 'presenter') + '…', 'Waiting for screen stream to arrive.');
+      _ssSyncViewerAudioButton(false);
     }
   } else {
+    _ssSetViewerStatus('hidden');
+    _ssSyncViewerAudioButton(false);
+    var closeViewerBtn = document.getElementById('btn-close-screen-share-viewer');
+    if (closeViewerBtn) closeViewerBtn.style.display = 'none';
     var video = document.getElementById('screen-share-video');
     if (video) {
       try {
@@ -1055,6 +1135,8 @@ window.stopScreenShare               = stopScreenShare;
 window.toggleScreenShare             = toggleScreenShare;
 window.cleanupScreenShare            = cleanupScreenShare;
 window.toggleScreenShareFullscreen   = toggleScreenShareFullscreen;
+window.toggleScreenShareAudioMute    = toggleScreenShareAudioMute;
+window.closeScreenShareViewer        = closeScreenShareViewer;
 window.setMediaOverlayMode = setMediaOverlayMode;
 window.toggleMediaOverlaySize = function(overlayId) {
   var overlay = document.getElementById(overlayId);

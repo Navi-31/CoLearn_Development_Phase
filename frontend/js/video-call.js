@@ -202,8 +202,9 @@ async function _startVideoCall(targetUid, inviteContext) {
   if (typeof setVoiceMute === 'function') setVoiceMute(false);
   _updateMicBtnState(false);
 
-  // Render local tile
+  // Render local tile and any remote participants whose tracks already arrived
   _renderVCLocalTile();
+  _renderExistingRemoteTiles();
   _setVCStatus(targetUid ? 'Calling…' : 'Connecting…');
 
   const path = 'suites/' + _vcSuiteId + '/videoSignaling';
@@ -530,6 +531,16 @@ function _resolvePeerName(peerId) {
   return 'Member';
 }
 
+function _renderExistingRemoteTiles() {
+  Object.keys(_vcParticipants).forEach(peerId => {
+    const p = _vcParticipants[peerId];
+    if (p && p.stream) {
+      const vTrack = p.stream.getVideoTracks ? p.stream.getVideoTracks()[0] : null;
+      _renderOrUpdateRemoteTile(peerId, p.stream, vTrack || null);
+    }
+  });
+}
+
 function _vcOnTrackPassive(peerId, stream, track) {
   console.info(`[VideoCall] 📹 PASSIVE onTrack ← ${peerId.slice(0,6)} (kind=${track ? track.kind : 'stream'})`);
 
@@ -539,6 +550,13 @@ function _vcOnTrackPassive(peerId, stream, track) {
   } else {
     _vcParticipants[peerId].stream = stream;
     _vcParticipants[peerId].name = peerName;
+  }
+
+  // If an incoming call banner is waiting for user acceptance, buffer the stream
+  // without prematurely opening the video call overlay until the user accepts.
+  if (_vcCallState === 'ringing-in') {
+    _playVideoCallAudio(peerId, stream);
+    return;
   }
 
   _showVCOverlay(true);
@@ -565,11 +583,26 @@ function _vcOnTrack(peerId, stream, track) {
 
 function _renderOrUpdateRemoteTile(peerId, stream, track) {
   const grid = document.getElementById('vc-grid');
-  if (!grid) return;
+  if (!grid || !stream) return;
 
   const peerName = _resolvePeerName(peerId);
   const tileId = 'vc-tile-' + _vcSafeId(peerId);
   let tile = document.getElementById(tileId);
+  let video = tile ? tile.querySelector('video') : null;
+
+  const ensurePlay = (vid) => {
+    if (!vid || !vid.srcObject) return;
+    vid.play().catch(err => {
+      if (err && err.name === 'AbortError') return;
+      if (err && err.name === 'NotAllowedError') {
+        const resume = () => { vid.play().catch(() => {}); };
+        document.addEventListener('click', resume, { once: true });
+        document.addEventListener('touchstart', resume, { once: true });
+      } else {
+        console.warn(`[VideoCall] Remote video play error (${peerId.slice(0,6)}):`, err.name, err.message);
+      }
+    });
+  };
 
   if (!tile) {
     tile = document.createElement('div');
@@ -577,14 +610,20 @@ function _renderOrUpdateRemoteTile(peerId, stream, track) {
     tile.id = tileId;
     tile.onclick = () => pinParticipant(peerId);
 
-    const video = document.createElement('video');
+    video = document.createElement('video');
     video.autoplay    = true;
     video.muted       = true; // audio is played through a separate element below
     video.playsInline = true;
+    video.style.display = 'block';
     video.setAttribute('playsinline', '');
     video.setAttribute('webkit-playsinline', '');
     video.srcObject   = stream;
-    video.play().catch(() => {});
+    video.addEventListener('loadedmetadata', () => {
+      video.style.display = 'block';
+      const av = tile.querySelector('.vc-avatar-tile');
+      if (av) av.remove();
+      ensurePlay(video);
+    });
     tile.appendChild(video);
 
     const lbl = document.createElement('div');
@@ -592,20 +631,32 @@ function _renderOrUpdateRemoteTile(peerId, stream, track) {
     lbl.textContent = peerName;
     tile.appendChild(lbl);
 
+    const audioBtn = document.createElement('button');
+    audioBtn.type = 'button';
+    audioBtn.className = 'vc-tile-audio-btn';
+    audioBtn.title = 'Mute remote audio';
+    audioBtn.innerHTML = '<span class="material-symbols-outlined">volume_up</span>';
+    audioBtn.onclick = (e) => {
+      e.stopPropagation();
+      _toggleRemotePeerAudio(peerId, audioBtn);
+    };
+    tile.appendChild(audioBtn);
+
     grid.appendChild(tile);
+    ensurePlay(video);
   } else {
-    const video = tile.querySelector('video');
     if (video) {
       const needsRebind = (video.srcObject !== stream) || (track && track.kind === 'video' && video.videoWidth === 0);
       if (needsRebind) {
         if (video.srcObject === stream) video.srcObject = null;
         video.srcObject = stream;
       }
-      video.play().catch(err => {
-        if (err && err.name !== 'AbortError') {
-          console.warn(`[VideoCall] Remote video play error (${peerId.slice(0,6)}):`, err.name, err.message);
-        }
-      });
+      if (track && track.kind === 'video' && track.readyState === 'live' && !track.muted) {
+        video.style.display = 'block';
+        const av = tile.querySelector('.vc-avatar-tile');
+        if (av) av.remove();
+      }
+      ensurePlay(video);
     }
     const lbl = tile.querySelector('.vc-tile-label');
     if (lbl) lbl.textContent = peerName;
@@ -615,6 +666,8 @@ function _renderOrUpdateRemoteTile(peerId, stream, track) {
 
   if (track && track.kind === 'video') {
     track.onmute = () => {
+      const hasOtherLiveVideo = stream.getVideoTracks && stream.getVideoTracks().some(t => t !== track && t.readyState === 'live' && !t.muted);
+      if (hasOtherLiveVideo) return;
       console.info(`[VideoCall] Peer ${peerId.slice(0,6)} muted video track.`);
       const t = document.getElementById(tileId);
       if (t) {
@@ -634,12 +687,28 @@ function _renderOrUpdateRemoteTile(peerId, stream, track) {
         const av = t.querySelector('.vc-avatar-tile');
         if (av) av.remove();
         const v = t.querySelector('video');
-        if (v) v.style.display = 'block';
+        if (v) {
+          v.style.display = 'block';
+          ensurePlay(v);
+        }
       }
     };
   }
 
   _updateVCGridLayout();
+}
+
+function _toggleRemotePeerAudio(peerId, btn) {
+  const audio = document.getElementById('vc-audio-' + _vcSafeId(peerId));
+  if (!audio) return;
+  audio.muted = !audio.muted;
+  if (btn) {
+    btn.title = audio.muted ? 'Unmute remote audio' : 'Mute remote audio';
+    btn.classList.toggle('is-muted', audio.muted);
+    btn.innerHTML = audio.muted
+      ? '<span class="material-symbols-outlined">volume_off</span>'
+      : '<span class="material-symbols-outlined">volume_up</span>';
+  }
 }
 
 function _playVideoCallAudio(peerId, stream) {
