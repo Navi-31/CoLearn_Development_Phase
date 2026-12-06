@@ -415,6 +415,20 @@ const API = {
     return apiFetch(`/api/suite/${encodeURIComponent(suiteId)}/members/${encodeURIComponent(memberId)}`, { method: 'DELETE' });
   },
 
+  /* ── Suite Presence ────────────────────────────────────────── */
+
+  async getSuitePresence(suiteId) {
+    return apiFetch(`/api/suite/${encodeURIComponent(suiteId)}/presence`, { method: 'GET' });
+  },
+
+  async updateSuitePresence(suiteId, { sessionId, status, name, keepalive = false }) {
+    return apiFetch(`/api/suite/${encodeURIComponent(suiteId)}/presence`, {
+      method: 'POST',
+      keepalive: Boolean(keepalive),
+      body: JSON.stringify({ sessionId, status, name }),
+    });
+  },
+
   /* ── Health ─────────────────────────────────────────────── */
 
   /** GET /api/health → { status, uptime, … } */

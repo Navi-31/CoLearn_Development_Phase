@@ -69,6 +69,7 @@ router.post('/invite/invalidate', inviteSendLimiter,     requireAuth, invalidate
  * On first connect, sends the current member list from Firestore.
  */
 const { db } = require('../config/firebase');
+const presenceStore = require('../models/presenceStore');
 
 router.get('/suite/:id/members/stream', async (req, res) => {
   const suiteId = (req.params.id || '').trim();
@@ -159,6 +160,8 @@ router.get('/suite/:id/members/stream', async (req, res) => {
       }
 
       res.write(`data: ${JSON.stringify({ type: 'members', members })}\n\n`);
+      const presence = presenceStore.getSuitePresence(suiteId);
+      res.write(`data: ${JSON.stringify({ type: 'presence', suiteId, presence, serverTime: Date.now() })}\n\n`);
     }
   } catch (_) {}
 

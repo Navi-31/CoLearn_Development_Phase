@@ -377,6 +377,21 @@ function connectMemberSSE(suiteId) {
         updateWorkspaceMembers(payload.members);
       }
 
+      // ── Real-time suite presence snapshot / diff
+      if (payload.type === 'presence' && payload.presence && typeof payload.presence === 'object') {
+        const activeSuite = AppState && AppState.currentSuite;
+        const eventSuiteId = payload.suiteId || '';
+        if (!activeSuite || (eventSuiteId && eventSuiteId !== activeSuite.id)) {
+          return;
+        }
+        if (typeof window.applyServerSuitePresence === 'function') {
+          window.applyServerSuitePresence(activeSuite.id, payload.presence);
+        } else {
+          window._suitePresenceMap = Object.assign({}, payload.presence);
+          updateWorkspaceMembers();
+        }
+      }
+
       // ── File added – real-time document list update
       // ISOLATION: only process if event belongs to the currently active suite.
       if (payload.type === 'file_added' && payload.file) {

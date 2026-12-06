@@ -106,8 +106,7 @@
       window.fsRtdb.ref('.info/connected').once('value')
         .then(() => console.info('[CoLearn] Realtime Database ready.'))
         .catch(e => {
-          console.warn('[CoLearn] Realtime Database connection failed:', e.message);
-          window.fsRtdb = undefined;
+          console.warn('[CoLearn] Realtime Database initial connection warning:', e.message);
         });
     } catch (e) {
       console.warn('[CoLearn] Realtime Database init failed:', e.message);

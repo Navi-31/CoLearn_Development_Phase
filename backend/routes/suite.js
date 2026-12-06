@@ -13,6 +13,8 @@ const router  = express.Router();
 const { admin, db, rtdb } = require('../config/firebase');
 const driveController = require('../controllers/driveController');
 const requireAuth = require('../middleware/requireAuth');
+const inviteStore = require('../models/inviteStore');
+const presenceStore = require('../models/presenceStore');
 
 /* ── Auth helper ──────────────────────────────────────────────── */
 function getCallerUid(req) {
@@ -798,6 +800,88 @@ router.post('/suite/:suiteId/screen-share', requireAuth, async (req, res) => {
     return res.json({ success: true });
   } catch (err) {
     console.error('[suite] POST /screen-share error:', err.message);
+    return res.status(500).json({ success: false, error: 'Internal server error.' });
+  }
+});
+
+/* ══════════════════════════════════════════════════════════════
+   GET /api/suite/:suiteId/presence  – Authoritative suite presence
+   ══════════════════════════════════════════════════════════════ */
+router.get('/suite/:suiteId/presence', requireAuth, async (req, res) => {
+  const { suiteId } = req.params;
+  const callerUid   = getCallerUid(req);
+
+  if (!callerUid) return res.status(401).json({ success: false, error: 'Authentication required.' });
+  if (!suiteId)   return res.status(400).json({ success: false, error: 'Suite ID required.' });
+
+  try {
+    const snap = await db.collection('suites').doc(suiteId).get();
+    if (!snap.exists) return res.status(404).json({ success: false, error: 'Suite not found.' });
+
+    const suiteData = snap.data();
+    const memberUids = Array.isArray(suiteData.memberUids) ? suiteData.memberUids : [];
+    const isMember = suiteData.ownerUid === callerUid || memberUids.includes(callerUid);
+    if (!isMember) {
+      return res.status(403).json({ success: false, error: 'Forbidden: You are not a member of this suite.' });
+    }
+
+    const presence = presenceStore.getSuitePresence(suiteId);
+    return res.json({ success: true, presence, serverTime: Date.now() });
+  } catch (err) {
+    console.error('[suite] GET /presence error:', err.message);
+    return res.status(500).json({ success: false, error: 'Internal server error.' });
+  }
+});
+
+/* ══════════════════════════════════════════════════════════════
+   POST /api/suite/:suiteId/presence  – Update caller session presence
+   ══════════════════════════════════════════════════════════════ */
+router.post('/suite/:suiteId/presence', requireAuth, async (req, res) => {
+  const { suiteId } = req.params;
+  const callerUid   = (req.verifiedUid || getCallerUid(req) || '').trim();
+  const { sessionId, status, name } = req.body || {};
+
+  if (!callerUid) return res.status(401).json({ success: false, error: 'Authentication required.' });
+  if (!suiteId)   return res.status(400).json({ success: false, error: 'Suite ID required.' });
+  if (!sessionId || typeof sessionId !== 'string') {
+    return res.status(400).json({ success: false, error: 'sessionId is required.' });
+  }
+
+  const normalizedStatus = status === 'offline' ? 'offline' : 'online';
+
+  try {
+    const snap = await db.collection('suites').doc(suiteId).get();
+    if (!snap.exists) return res.status(404).json({ success: false, error: 'Suite not found.' });
+
+    const suiteData = snap.data();
+    const memberUids = Array.isArray(suiteData.memberUids) ? suiteData.memberUids : [];
+    const isHost = suiteData.ownerUid === callerUid;
+    const isMember = isHost || memberUids.includes(callerUid);
+    if (!isMember) {
+      return res.status(403).json({ success: false, error: 'Forbidden: You are not a member of this suite.' });
+    }
+
+    const { changed, presence } = presenceStore.updatePresenceSession({
+      suiteId,
+      uid: callerUid,
+      sessionId: sessionId.trim().slice(0, 128),
+      status: normalizedStatus,
+      name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 80) : undefined,
+      isHost,
+    });
+
+    if (changed) {
+      inviteStore.broadcastToSuite(suiteId, {
+        type: 'presence',
+        suiteId,
+        presence,
+        serverTime: Date.now(),
+      });
+    }
+
+    return res.json({ success: true, presence, serverTime: Date.now() });
+  } catch (err) {
+    console.error('[suite] POST /presence error:', err.message);
     return res.status(500).json({ success: false, error: 'Internal server error.' });
   }
 });

@@ -496,39 +496,181 @@ function toggleChat() {
 /* ═══════════════════════════════════════════════════════════════
    SUITE MEMBER PRESENCE (Real-time Online/Offline tracking)
    ═══════════════════════════════════════════════════════════════ */
-let _suitePresenceRef       = null;
-let _suitePresenceListener  = null;
-let _suiteChildAddedListener = null;
+let _suitePresenceRef          = null;
+let _suitePresenceListener     = null;
+let _suiteChildAddedListener   = null;
 let _suiteChildRemovedListener = null;
-let _suiteConnectedListener = null;
-let _currentPresenceSuiteId = null;
+let _suiteConnectedListener    = null;
+let _currentPresenceSuiteId    = null;
+let _presenceHeartbeatTimer    = null;
+let _presenceVisibilityHandler = null;
+let _presenceOnlineHandler     = null;
+let _serverPresenceMap         = {};
+let _rtdbPresenceMap           = {};
+
+function getPresenceSessionId() {
+  try {
+    let sid = sessionStorage.getItem('colearn_presence_session_id');
+    if (!sid) {
+      sid = 'sess_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+      sessionStorage.setItem('colearn_presence_session_id', sid);
+    }
+    return sid;
+  } catch (_) {
+    if (!window._colearnPresenceSessionId) {
+      window._colearnPresenceSessionId = 'sess_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+    }
+    return window._colearnPresenceSessionId;
+  }
+}
+
+function normalizeRtdbPresenceNode(uid, raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (raw.sessions && typeof raw.sessions === 'object') {
+    const activeSessions = Object.values(raw.sessions).filter(s => s && s.online !== false);
+    if (activeSessions.length === 0) return null;
+    const latest = activeSessions.reduce((acc, s) => (!acc || (s.onlineAt || 0) > (acc.onlineAt || 0) ? s : acc), null);
+    return {
+      uid,
+      name: (latest && latest.name) || raw.name || 'User',
+      isHost: Boolean((latest && latest.isHost) || raw.isHost),
+      online: true,
+      onlineAt: (latest && latest.onlineAt) || raw.onlineAt || Date.now(),
+      sessionCount: activeSessions.length,
+    };
+  }
+  if (raw.online) {
+    return {
+      uid,
+      name: raw.name || 'User',
+      isHost: Boolean(raw.isHost),
+      online: true,
+      onlineAt: raw.onlineAt || Date.now(),
+    };
+  }
+  return null;
+}
+
+function mergeAndPublishPresence(suiteId) {
+  if (_currentPresenceSuiteId !== suiteId) return;
+  const merged = {};
+  const allUids = new Set([
+    ...Object.keys(_serverPresenceMap || {}),
+    ...Object.keys(_rtdbPresenceMap || {}),
+  ]);
+
+  allUids.forEach((uid) => {
+    const srv = _serverPresenceMap[uid];
+    const rtdb = _rtdbPresenceMap[uid];
+    if ((srv && srv.online) || (rtdb && rtdb.online)) {
+      merged[uid] = {
+        uid,
+        name: (srv && srv.name) || (rtdb && rtdb.name) || 'User',
+        isHost: Boolean((srv && srv.isHost) || (rtdb && rtdb.isHost)),
+        online: true,
+        onlineAt: (srv && srv.onlineAt) || (rtdb && rtdb.onlineAt) || Date.now(),
+        lastSeen: (srv && srv.lastSeen) || (rtdb && rtdb.onlineAt) || Date.now(),
+      };
+    }
+  });
+
+  const user = window.AppState && window.AppState.currentUser;
+  if (user && user.uid && !merged[user.uid]) {
+    const suite = window.AppState && window.AppState.currentSuite;
+    const isHost = Boolean(suite && (suite.ownerUid === user.uid || suite.hostUid === user.uid));
+    merged[user.uid] = {
+      uid: user.uid,
+      name: user.name || 'User',
+      isHost,
+      online: true,
+      onlineAt: Date.now(),
+    };
+  }
+
+  window._suitePresenceMap = merged;
+
+  if (typeof updateWorkspaceMembers === 'function') {
+    updateWorkspaceMembers();
+  }
+
+  // Update active private chat peer status indicator in real time if open
+  const statusEl = document.getElementById('pc-peer-status');
+  if (statusEl && typeof _pcPeerId !== 'undefined' && _pcPeerId) {
+    const isPeerOnline = !!(merged[_pcPeerId] && merged[_pcPeerId].online);
+    statusEl.innerHTML = isPeerOnline
+      ? '<span style="color:#16a34a;font-weight:600;">● Online</span>'
+      : '<span style="color:#587D90;">○ Offline</span>';
+  }
+}
+
+window.applyServerSuitePresence = function(suiteId, serverPresence) {
+  if (!suiteId || _currentPresenceSuiteId !== suiteId) return;
+  _serverPresenceMap = (serverPresence && typeof serverPresence === 'object') ? serverPresence : {};
+  mergeAndPublishPresence(suiteId);
+};
 
 /**
- * Connect to RTDB presence and announce active online status for the suite
+ * Connect to authoritative backend + RTDB presence and announce active online status for the suite
  */
 async function initSuitePresence(suiteId) {
   cleanupSuitePresence();
   if (!suiteId || !AppState.currentUser) return;
 
-  _currentPresenceSuiteId = suiteId;
-  const user = AppState.currentUser;
-  const suite = AppState.currentSuite;
-  const isHost = suite && (suite.ownerUid === user.uid || suite.hostUid === user.uid);
+  _currentPresenceSuiteId        = suiteId;
+  window._currentPresenceSuiteId = suiteId;
 
-  console.log(`[Presence] suiteId=${suiteId}`);
-  console.log(`[Presence] currentUid=${user.uid}`);
-  console.log(`[Presence] member path=suites/${suiteId}/presence`);
+  const user      = AppState.currentUser;
+  const suite     = AppState.currentSuite;
+  const isHost    = Boolean(suite && (suite.ownerUid === user.uid || suite.hostUid === user.uid));
+  const sessionId = getPresenceSessionId();
 
-  // Optimistically set own presence in local map immediately so UI instantly renders self as Online
-  window._suitePresenceMap = window._suitePresenceMap || {};
-  window._suitePresenceMap[user.uid] = {
-    uid: user.uid,
-    name: user.name || 'User',
-    isHost: isHost,
-    online: true,
-    onlineAt: Date.now(),
+  // Optimistic local seed so UI instantly renders self as Online
+  mergeAndPublishPresence(suiteId);
+
+  // 1. Authoritative backend multi-session presence + heartbeat (works even if RTDB is unavailable)
+  const syncServerPresence = async () => {
+    if (_currentPresenceSuiteId !== suiteId || typeof API === 'undefined' || !API.updateSuitePresence) return;
+    try {
+      const res = await API.updateSuitePresence(suiteId, {
+        sessionId,
+        status: 'online',
+        name: user.name || 'User',
+      });
+      if (_currentPresenceSuiteId === suiteId && res && res.success && res.presence) {
+        _serverPresenceMap = res.presence;
+        mergeAndPublishPresence(suiteId);
+      }
+    } catch (_) {}
   };
-  if (typeof updateWorkspaceMembers === 'function') updateWorkspaceMembers();
+
+  syncServerPresence();
+
+  _presenceHeartbeatTimer = setInterval(() => {
+    syncServerPresence();
+    if (_suitePresenceRef && window.fsRtdb) {
+      try {
+        _suitePresenceRef.update({ lastSeen: Date.now(), online: true }).catch(() => {});
+      } catch (_) {}
+    }
+  }, 20000);
+
+  _presenceVisibilityHandler = () => {
+    if (document.visibilityState === 'visible') {
+      syncServerPresence();
+    }
+  };
+  document.addEventListener('visibilitychange', _presenceVisibilityHandler);
+
+  _presenceOnlineHandler = () => {
+    syncServerPresence();
+  };
+  window.addEventListener('online', _presenceOnlineHandler);
+
+  // 2. Ensure Firebase client SDK is ready & authenticated for RTDB presence
+  if (typeof window.ensureFirebaseClientReady === 'function') {
+    await window.ensureFirebaseClientReady().catch(() => {});
+  }
+  if (_currentPresenceSuiteId !== suiteId) return;
 
   if (!window.fsRtdb) {
     return;
@@ -545,91 +687,95 @@ async function initSuitePresence(suiteId) {
 
   if (_currentPresenceSuiteId !== suiteId) return; // Guard against race if suite changed
 
-  const connectedRef    = window.fsRtdb.ref('.info/connected');
-  const userPresenceRef = window.fsRtdb.ref(`suites/${suiteId}/presence/${user.uid}`);
-  _suitePresenceRef     = userPresenceRef;
+  const connectedRef     = window.fsRtdb.ref('.info/connected');
+  const userSessionRef   = window.fsRtdb.ref(`suites/${suiteId}/presence/${user.uid}/sessions/${sessionId}`);
+  const suitePresenceRef = window.fsRtdb.ref(`suites/${suiteId}/presence`);
+  _suitePresenceRef      = userSessionRef;
+
+  const sessionPayload = () => ({
+    uid: user.uid,
+    sessionId,
+    name: user.name || 'User',
+    isHost,
+    online: true,
+    onlineAt: Date.now(),
+    lastSeen: Date.now(),
+  });
 
   // Immediate presence write
   try {
-    userPresenceRef.onDisconnect().remove();
-    userPresenceRef.set({
-      uid: user.uid,
-      name: user.name || 'User',
-      isHost: isHost,
-      online: true,
-      onlineAt: Date.now(),
-    }).catch((e) => {
+    userSessionRef.onDisconnect().remove();
+    userSessionRef.set(sessionPayload()).catch((e) => {
       console.warn('[Presence] RTDB presence set warning:', e.message);
     });
   } catch (_) {}
 
-  // 1. Hook to .info/connected for automatic disconnect & reconnect handling
+  // Hook to .info/connected for automatic disconnect & reconnect handling
   _suiteConnectedListener = connectedRef.on('value', (snap) => {
-    if (snap.val() === true) {
-      userPresenceRef.onDisconnect().remove();
-      userPresenceRef.set({
-        uid: user.uid,
-        name: user.name || 'User',
-        isHost: isHost,
-        online: true,
-        onlineAt: Date.now(),
-      }).catch(() => {});
+    if (snap.val() === true && _currentPresenceSuiteId === suiteId) {
+      try {
+        userSessionRef.onDisconnect().remove();
+        userSessionRef.set(sessionPayload()).catch(() => {});
+      } catch (_) {}
     }
   });
 
-  // 2. Real-time suite-level presence listener for all active members
-  const suitePresenceRef = window.fsRtdb.ref(`suites/${suiteId}/presence`);
+  // Real-time suite-level presence listener for all active members
   _suitePresenceListener = suitePresenceRef.on('value', (snap) => {
-    const data = snap.val() || {};
-    // Keep own presence online if active in this suite
-    if (_currentPresenceSuiteId === suiteId && user && user.uid && !data[user.uid]) {
-      data[user.uid] = {
-        uid: user.uid,
-        name: user.name || 'User',
-        isHost: isHost,
-        online: true,
-        onlineAt: Date.now(),
-      };
-    }
-    const memberUids = Object.keys(data);
-    console.log(`[Presence] members received=${memberUids.length} uids=${JSON.stringify(memberUids)}`);
-
-    window._suitePresenceMap = data;
-    if (typeof updateWorkspaceMembers === 'function') {
-      updateWorkspaceMembers();
-    }
-    // Update active private chat peer status indicator in real time if open
-    const statusEl = document.getElementById('pc-peer-status');
-    if (statusEl && typeof _pcPeerId !== 'undefined' && _pcPeerId) {
-      const isPeerOnline = !!(data[_pcPeerId] && data[_pcPeerId].online);
-      statusEl.innerHTML = isPeerOnline
-        ? '<span style="color:#16a34a;font-weight:600;">● Online</span>'
-        : '<span style="color:#587D90;">○ Offline</span>';
-    }
+    if (_currentPresenceSuiteId !== suiteId) return;
+    const rawMap = snap.val() || {};
+    const normalized = {};
+    Object.keys(rawMap).forEach((uid) => {
+      const rec = normalizeRtdbPresenceNode(uid, rawMap[uid]);
+      if (rec) normalized[uid] = rec;
+    });
+    _rtdbPresenceMap = normalized;
+    mergeAndPublishPresence(suiteId);
   });
 
   _suiteChildAddedListener = suitePresenceRef.on('child_added', (childSnap) => {
-    const p = childSnap.val();
-    if (p && childSnap.key) {
-      window._suitePresenceMap = window._suitePresenceMap || {};
-      window._suitePresenceMap[childSnap.key] = p;
-      if (typeof updateWorkspaceMembers === 'function') updateWorkspaceMembers();
+    if (_currentPresenceSuiteId !== suiteId) return;
+    const uid = childSnap.key;
+    const rec = normalizeRtdbPresenceNode(uid, childSnap.val());
+    if (uid && rec) {
+      _rtdbPresenceMap[uid] = rec;
+      mergeAndPublishPresence(suiteId);
     }
   });
 
   _suiteChildRemovedListener = suitePresenceRef.on('child_removed', (childSnap) => {
-    if (childSnap.key && window._suitePresenceMap) {
-      delete window._suitePresenceMap[childSnap.key];
-      if (typeof updateWorkspaceMembers === 'function') updateWorkspaceMembers();
+    if (_currentPresenceSuiteId !== suiteId) return;
+    const uid = childSnap.key;
+    if (uid && uid !== user.uid) {
+      delete _rtdbPresenceMap[uid];
+      mergeAndPublishPresence(suiteId);
     }
   });
 }
 
 /**
- * Disconnect and remove active presence when leaving the suite
+ * Disconnect and remove active presence session when leaving the suite
  */
-function cleanupSuitePresence() {
+function cleanupSuitePresence(opts) {
+  const prevSuiteId = _currentPresenceSuiteId;
+  const keepalive   = Boolean(opts && opts.keepalive);
+  const sessionId   = getPresenceSessionId();
+
+  if (_presenceHeartbeatTimer) {
+    clearInterval(_presenceHeartbeatTimer);
+    _presenceHeartbeatTimer = null;
+  }
+  if (_presenceVisibilityHandler) {
+    document.removeEventListener('visibilitychange', _presenceVisibilityHandler);
+    _presenceVisibilityHandler = null;
+  }
+  if (_presenceOnlineHandler) {
+    window.removeEventListener('online', _presenceOnlineHandler);
+    _presenceOnlineHandler = null;
+  }
+
   if (_suitePresenceRef) {
+    try { _suitePresenceRef.onDisconnect().cancel(); } catch (_) {}
     try { _suitePresenceRef.remove(); } catch (_) {}
     _suitePresenceRef = null;
   }
@@ -637,8 +783,8 @@ function cleanupSuitePresence() {
     try { window.fsRtdb.ref('.info/connected').off('value', _suiteConnectedListener); } catch (_) {}
     _suiteConnectedListener = null;
   }
-  if (_currentPresenceSuiteId && window.fsRtdb) {
-    const pRef = window.fsRtdb.ref(`suites/${_currentPresenceSuiteId}/presence`);
+  if (prevSuiteId && window.fsRtdb) {
+    const pRef = window.fsRtdb.ref(`suites/${prevSuiteId}/presence`);
     if (_suitePresenceListener) {
       try { pRef.off('value', _suitePresenceListener); } catch (_) {}
       _suitePresenceListener = null;
@@ -652,28 +798,44 @@ function cleanupSuitePresence() {
       _suiteChildRemovedListener = null;
     }
   }
-  _currentPresenceSuiteId = null;
-  window._suitePresenceMap = {};
+
+  if (prevSuiteId && typeof API !== 'undefined' && API.updateSuitePresence) {
+    try {
+      API.updateSuitePresence(prevSuiteId, {
+        sessionId,
+        status: 'offline',
+        keepalive,
+      }).catch(() => {});
+    } catch (_) {}
+  }
+
+  _currentPresenceSuiteId        = null;
+  window._currentPresenceSuiteId = null;
+  _serverPresenceMap             = {};
+  _rtdbPresenceMap               = {};
+  window._suitePresenceMap       = {};
   // Clear the cached member list so stale members from this suite
   // do not bleed into the next suite that gets opened.
   window._cachedWorkspaceMembers = [];
-  if (typeof updateWorkspaceMembers === 'function') {
+  if (!keepalive && typeof updateWorkspaceMembers === 'function') {
     updateWorkspaceMembers([]);
   }
 }
 
 window.initSuitePresence    = initSuitePresence;
 window.cleanupSuitePresence = cleanupSuitePresence;
-window.addEventListener('beforeunload', cleanupSuitePresence);
-window.addEventListener('pagehide', cleanupSuitePresence);
+window.addEventListener('beforeunload', () => cleanupSuitePresence({ keepalive: true }));
+window.addEventListener('pagehide', () => cleanupSuitePresence({ keepalive: true }));
 
 // Re-establish presence and video signaling when client authentication succeeds
 window.addEventListener('firebaseAuthReady', function() {
   const suite = window.AppState && window.AppState.currentSuite;
   const user = window.AppState && window.AppState.currentUser;
-  if (suite && suite.id && window.AppState.wsCurrentState) {
-    initSuitePresence(suite.id);
-    if (user && user.uid && typeof initVideoCall === 'function') {
+  if (suite && suite.id && user && user.uid) {
+    if (_currentPresenceSuiteId !== suite.id) {
+      initSuitePresence(suite.id);
+    }
+    if (typeof initVideoCall === 'function') {
       initVideoCall(suite.id, user.uid, user.name);
     }
   }
