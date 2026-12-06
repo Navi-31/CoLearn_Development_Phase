@@ -8,9 +8,10 @@
  */
 
 /* ── State ───────────────────────────────────────────────────────── */
-let _currentInviteCode  = '';   // Active 5-digit code
-let _sseEventSource     = null; // Active SSE connection
-let _sseReconnectCount  = 0;    // How many times SSE has dropped and reconnected
+let _currentInviteCode    = '';   // Active 5-digit code
+let _currentInviteSuiteId = '';   // Suite ID associated with _currentInviteCode
+let _sseEventSource       = null; // Active SSE connection
+let _sseReconnectCount    = 0;    // How many times SSE has dropped and reconnected
 
 /* ══════════════════════════════════════════════════════════════════
    INVITE MODAL — show with real 5-digit code
@@ -23,28 +24,26 @@ let _sseReconnectCount  = 0;    // How many times SSE has dropped and reconnecte
 async function showInviteModal() {
   openModal('modal-ws-invite');
 
-  // Check if we already have an active invite code in memory
-  const cachedCode = _currentInviteCode || (typeof window !== 'undefined' && window._currentInviteCode);
-  if (cachedCode && String(cachedCode).trim().length === 5) {
-    _currentInviteCode = String(cachedCode).trim();
-    _setInviteModalState('ready', _currentInviteCode);
-    return;
+  const suite = AppState.currentSuite;
+  const user  = AppState.currentUser;
+
+  // Reset cached code if user switched to a different suite
+  if (suite && suite.id && _currentInviteSuiteId && _currentInviteSuiteId !== suite.id) {
+    _currentInviteCode = '';
+    _currentInviteSuiteId = '';
+    if (typeof window !== 'undefined') window._currentInviteCode = '';
   }
 
-  // Also check existing DOM elements if rendered earlier
-  const codeTextEl = document.getElementById('invite-code-text');
-  if (codeTextEl && /^[0-9]{5}$/.test(codeTextEl.textContent.trim())) {
-    _currentInviteCode = codeTextEl.textContent.trim();
-    if (typeof window !== 'undefined') window._currentInviteCode = _currentInviteCode;
+  // Check if we already have an active invite code for THIS suite in memory
+  const cachedCode = _currentInviteCode || (typeof window !== 'undefined' && window._currentInviteCode);
+  if (suite && suite.id && _currentInviteSuiteId === suite.id && cachedCode && String(cachedCode).trim().length === 5) {
+    _currentInviteCode = String(cachedCode).trim();
     _setInviteModalState('ready', _currentInviteCode);
     return;
   }
 
   // Reset UI state
   _setInviteModalState('generating');
-
-  const suite = AppState.currentSuite;
-  const user  = AppState.currentUser;
 
   // Only permanent suites (with a real ID + owner) can generate backend invites
   if (!suite || !suite.id || !user) {
@@ -56,8 +55,10 @@ async function showInviteModal() {
   const isHost = Boolean(suite.ownerUid === user.uid || suite.hostUid === user.uid);
   const adminUids = Array.isArray(suite.adminUids) ? suite.adminUids : [];
   const memberUids = Array.isArray(suite.memberUids) ? suite.memberUids : [];
+  const cachedMemberMatch = Array.isArray(window._cachedWorkspaceMembers) &&
+    window._cachedWorkspaceMembers.some(m => m && m.uid === user.uid);
   const isAdmin = !isHost && adminUids.includes(user.uid);
-  const isMember = memberUids.includes(user.uid);
+  const isMember = memberUids.includes(user.uid) || cachedMemberMatch;
 
   if (!isHost && !isAdmin && !isMember) {
     _setInviteModalState('not-host');
@@ -68,24 +69,19 @@ async function showInviteModal() {
     const data = await API.generateInvite({ suiteId: suite.id, uid: user.uid });
     if (data && data.success && data.inviteCode) {
       _currentInviteCode = String(data.inviteCode);
+      _currentInviteSuiteId = suite.id;
       if (typeof window !== 'undefined') window._currentInviteCode = _currentInviteCode;
       _setInviteModalState('ready', data.inviteCode);
     } else {
-      // If code was not returned, fallback to cached DOM element if valid
-      if (_currentInviteCode && String(_currentInviteCode).trim().length === 5) {
-        _setInviteModalState('ready', _currentInviteCode);
+      if (data && data.status === 401) {
+        _setInviteModalState('error', null, 'Your session expired. Please sign in again.');
       } else {
         _setInviteModalState('error', null, (data && data.error) || 'Failed to retrieve invite code.');
       }
     }
   } catch (err) {
-    // If network error but we have cached code, show it seamlessly
-    if (_currentInviteCode && String(_currentInviteCode).trim().length === 5) {
-      _setInviteModalState('ready', _currentInviteCode);
-    } else {
-      const msg = (err && err.message) ? err.message : 'Connection error. Please try again.';
-      _setInviteModalState('error', null, msg);
-    }
+    const msg = (err && err.message) ? err.message : 'Connection error. Please try again.';
+    _setInviteModalState('error', null, msg);
   }
 }
 
@@ -216,13 +212,15 @@ async function handleJoinSuite() {
  * Validates against backend and joins the suite.
  */
 async function _processJoinInput(raw, user) {
-  const code = (raw || '').trim();
+  const trimmed = (raw || '').trim();
 
   // Explicitly reject links
-  if (code.startsWith('http') || code.includes('/invite/')) {
+  if (trimmed.startsWith('http') || trimmed.includes('/invite/')) {
     return _joinError('Join with Link has been removed. Please enter a 5-digit suite code.');
   }
 
+  // Normalize spaces/dashes copied from formatted code displays (e.g. "1 2 3 4 5")
+  const code = trimmed.replace(/[\s-]+/g, '');
   if (!/^\d{5}$/.test(code)) {
     return _joinError('Please enter a valid 5-digit suite code.');
   }
@@ -230,12 +228,13 @@ async function _processJoinInput(raw, user) {
   let inviteData = null;
   try {
     const res = await API.validateInviteCode(code);
-    if (!res.success) {
-      return _joinError(res.error || 'This invite code is invalid or has expired.');
+    if (!res || !res.success) {
+      return _joinError((res && res.error) || 'This invite code is invalid or has expired.');
     }
     inviteData = { suiteId: res.suiteId, suiteName: res.suiteName };
   } catch (e) {
-    return _joinError('Connection error. Please try again.');
+    console.error('[Invite] validateInviteCode failed:', { category: e && e.category, message: e && e.message });
+    return _joinError((e && e.message) ? e.message : 'Connection error while validating invite code.');
   }
 
   // Now join the suite
@@ -243,7 +242,12 @@ async function _processJoinInput(raw, user) {
     showToast('main-toast', '⏳ Joining suite…', 'dark');
     const joinRes = await API.joinSuite({ uid: user.uid, suiteId: inviteData.suiteId });
 
-    if (joinRes.success) {
+    if (joinRes && joinRes.success && joinRes.pending) {
+      showToast('main-toast', joinRes.message || '⏳ Join request sent to host/admins for approval.', 'dark');
+      return;
+    }
+
+    if (joinRes && joinRes.success) {
       const suite = {
         id:         inviteData.suiteId,
         name:       joinRes.suite ? joinRes.suite.name : inviteData.suiteName,
@@ -252,25 +256,57 @@ async function _processJoinInput(raw, user) {
         hostUid:    joinRes.suite ? (joinRes.suite.hostUid || joinRes.suite.ownerUid) : null,
         adminUids:  joinRes.suite && Array.isArray(joinRes.suite.adminUids) ? joinRes.suite.adminUids : [],
         adminLimit: joinRes.suite && typeof joinRes.suite.adminLimit === 'number' ? joinRes.suite.adminLimit : 3,
+        memberUids: joinRes.suite && Array.isArray(joinRes.suite.memberUids) ? joinRes.suite.memberUids : [],
+        members:    joinRes.suite && Array.isArray(joinRes.suite.members) ? joinRes.suite.members : undefined,
         type:       'joined',
       };
       AppState.saveSuite(suite);
+      if (typeof loadUserSuites === 'function') loadUserSuites().catch(() => {});
       navigate('view-workspace');
-    } else if (joinRes.error && joinRes.error.includes('already a member')) {
-      // Already joined — just open the suite
-      const suite = {
+    } else if (
+      joinRes && (
+        joinRes.status === 409 ||
+        joinRes.code === 'ALREADY_MEMBER' ||
+        (joinRes.error && joinRes.error.includes('already a member'))
+      )
+    ) {
+      // Already joined — fetch authoritative suite details if available and open workspace
+      let suite = {
         id:        inviteData.suiteId,
         name:      inviteData.suiteName,
         isPrivate: false,
         type:      'joined',
       };
+      try {
+        if (typeof API.getSuite === 'function') {
+          const full = await API.getSuite(inviteData.suiteId);
+          if (full && full.success && full.suite) {
+            suite = {
+              id:         full.suite.id,
+              name:       full.suite.name,
+              isPrivate:  full.suite.isPrivate,
+              ownerUid:   full.suite.ownerUid,
+              hostUid:    full.suite.hostUid || full.suite.ownerUid,
+              adminUids:  Array.isArray(full.suite.adminUids) ? full.suite.adminUids : [],
+              adminLimit: typeof full.suite.adminLimit === 'number' ? full.suite.adminLimit : 3,
+              memberUids: Array.isArray(full.suite.memberUids) ? full.suite.memberUids : [],
+              type:       'joined',
+            };
+          }
+        }
+      } catch (_) {}
       AppState.saveSuite(suite);
       navigate('view-workspace');
+    } else if (joinRes && joinRes.status === 401) {
+      _joinError('Your session expired or is unauthorized. Please sign in again.');
+    } else if (joinRes && joinRes.status === 403) {
+      _joinError(joinRes.error || 'Permission denied: you cannot join this suite.');
     } else {
-      _joinError(joinRes.error || 'Failed to join suite.');
+      _joinError((joinRes && joinRes.error) || 'Failed to join suite.');
     }
   } catch (e) {
-    _joinError('Connection error. Please try again.');
+    console.error('[Invite] joinSuite failed:', { category: e && e.category, message: e && e.message });
+    _joinError((e && e.message) ? e.message : 'Connection error while joining suite.');
   }
 }
 

@@ -107,16 +107,31 @@ async function generateInvite(req, res) {
    Validates a 5-digit invite code.
    ══════════════════════════════════════════════════════════════════ */
 function validateCode(req, res) {
-  const code = (req.body.code || '').trim();
+  const code = String(req.body.code || '').replace(/[\s-]+/g, '').trim();
 
   if (!code || !/^\d{5}$/.test(code)) {
-    return res.status(400).json({ success: false, error: 'Please enter a valid 5-digit invite code.' });
+    return res.status(400).json({
+      success: false,
+      code: 'INVALID_FORMAT',
+      error: 'Please enter a valid 5-digit invite code.',
+    });
   }
 
   const invite = inviteStore.getByCode(code);
 
   if (!invite) {
-    return res.status(404).json({ success: false, error: 'This invite code is invalid or has expired.' });
+    if (typeof inviteStore.isExpiredCode === 'function' && inviteStore.isExpiredCode(code)) {
+      return res.status(410).json({
+        success: false,
+        code: 'INVITE_EXPIRED',
+        error: 'This invite code has expired or was revoked by the host.',
+      });
+    }
+    return res.status(404).json({
+      success: false,
+      code: 'INVITE_INVALID',
+      error: 'This invite code is invalid or no longer active.',
+    });
   }
 
   return res.json({
@@ -274,7 +289,7 @@ try {
     });
   }
 
-  // Public suite: eligible additions are added directly as MEMBER
+  // Public suite: persist membership atomically in a Firestore transaction
   const newMember = {
     uid,
     name:     userDoc.name,
@@ -283,26 +298,72 @@ try {
     role:     'MEMBER',
     joinedAt: new Date().toISOString(),
   };
-  members.push(newMember);
 
-  if (!memberUids.includes(uid)) {
-    memberUids.push(uid);
-  }
-
-  // Persist to Firestore atomically
+  let txResult;
   try {
-    await firestoreWithRetry(() => db.collection('suites').doc(suiteId).update({
-      members,
-      memberUids,
-      updatedAt: new Date().toISOString(),
+    const suiteRef = db.collection('suites').doc(suiteId);
+    txResult = await firestoreWithRetry(() => db.runTransaction(async (tx) => {
+      const latestSnap = await tx.get(suiteRef);
+      if (!latestSnap.exists) {
+        const notFoundErr = new Error('Suite not found.');
+        notFoundErr.statusCode = 404;
+        throw notFoundErr;
+      }
+      const latest = latestSnap.data();
+      const curMembers = Array.isArray(latest.members) ? [...latest.members] : [];
+      const curMemberUids = Array.isArray(latest.memberUids) ? [...latest.memberUids] : [];
+      const curOwnerUid = latest.ownerUid;
+
+      if (curOwnerUid && !curMemberUids.includes(curOwnerUid)) {
+        curMemberUids.unshift(curOwnerUid);
+      }
+      if (curMembers.find(m => m && m.uid === uid) || curMemberUids.includes(uid) || curOwnerUid === uid) {
+        const dupErr = new Error("You're already a member of this suite.");
+        dupErr.statusCode = 409;
+        throw dupErr;
+      }
+
+      // Preserve owner entry if missing
+      const ownerEntry = members.find(m => m && m.uid === curOwnerUid);
+      if (curOwnerUid && ownerEntry && !curMembers.find(m => m && m.uid === curOwnerUid)) {
+        curMembers.unshift(ownerEntry);
+      }
+
+      curMembers.push(newMember);
+      curMemberUids.push(uid);
+
+      tx.update(suiteRef, {
+        members: curMembers,
+        memberUids: curMemberUids,
+        updatedAt: new Date().toISOString(),
+      });
+
+      return {
+        suite: {
+          id: suiteId,
+          ...latest,
+          hostUid: latest.hostUid || curOwnerUid,
+          adminUids: Array.isArray(latest.adminUids) ? latest.adminUids : [],
+          adminLimit: typeof latest.adminLimit === 'number' ? latest.adminLimit : 3,
+          members: curMembers,
+          memberUids: curMemberUids,
+        },
+        members: curMembers,
+      };
     }));
   } catch (e) {
-    console.error('[joinSuite] Firestore update error. Message:', e.message, 'Code:', e.code, 'Details:', e.details);
-    return res.status(500).json({ success: false, error: 'Failed to join suite.' });
+    if (e.statusCode === 409) {
+      return res.status(409).json({ success: false, code: 'ALREADY_MEMBER', error: e.message });
+    }
+    if (e.statusCode === 404) {
+      return res.status(404).json({ success: false, code: 'SUITE_NOT_FOUND', error: e.message });
+    }
+    console.error('[joinSuite] Firestore transaction error. Message:', e.message, 'Code:', e.code, 'Details:', e.details);
+    return res.status(500).json({ success: false, code: 'JOIN_FAILED', error: 'Failed to join suite.' });
   }
 
   // Broadcast via SSE to all clients watching this suite
-  broadcastMembers(suiteId, members);
+  broadcastMembers(suiteId, txResult.members);
 
   // Grant Google Drive access to all existing suite files (fire-and-forget)
   const memberEmail = userDoc.email || '';
@@ -318,7 +379,7 @@ try {
   console.log(`[Suite] ${userDoc.name} (uid=${uid}) joined suite=${suiteId}`);
   return res.json({
     success: true,
-    suite:   { id: suiteId, ...suiteData, members },
+    suite:   txResult.suite,
     member:  newMember,
   });
 }

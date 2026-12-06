@@ -114,6 +114,9 @@ async function apiFetch(path, options = {}) {
       }
 
       if (!res.ok) {
+        if (data && typeof data === 'object' && data.status === undefined) {
+          data.status = res.status;
+        }
         console.warn('[CoLearn API] HTTP error →', { path: cleanPath, status: res.status, base });
       }
 
@@ -135,11 +138,14 @@ async function apiFetch(path, options = {}) {
 
       if (err.category) throw err;
       const isProd = window.CONFIG && window.CONFIG.IS_PRODUCTION;
-      const category = isAbort ? 'TIMEOUT' : 'NETWORK_OR_CORS';
+      const isTunnelUrl = base.includes('.tunnel.to');
+      const category = isAbort ? 'TIMEOUT' : (isTunnelUrl ? 'TUNNEL_UNREACHABLE' : 'NETWORK_OR_CORS');
       const message = isAbort
         ? `❌ Request to backend server (${base || 'configured endpoint'}) timed out after ${Math.round(timeoutMs / 1000)}s. Please check your mobile network or Tailscale/tunnel connection.`
         : (isProd
-            ? `❌ Cannot connect to backend server at ${base || 'configured endpoint'}. Please check your network, Tailscale/tunnel status, or CORS settings.`
+            ? (isTunnelUrl
+                ? `❌ Cannot reach Tunnelto backend at ${base}. The tunnel may be offline or restarted — verify public.json matches the active backend tunnel.`
+                : `❌ Cannot connect to backend server at ${base || 'configured endpoint'}. Please check your network, Tailscale/tunnel status, or CORS settings.`)
             : `❌ Cannot connect to server at ${base}.\n` +
               `Make sure:\n` +
               `  • The backend server is running (npm run dev in /backend)\n` +

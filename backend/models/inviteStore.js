@@ -27,6 +27,8 @@ const CODE_MAX    = 99999; // 5-digit inclusive upper bound
 const byToken = new Map();
 // code   → token (lookup helper)
 const byCode  = new Map();
+// deactivated codes → { suiteId, deactivatedAt } so we can distinguish expired vs invalid
+const expiredCodes = new Map();
 // hostUid → Set<token> (for fast host-level invalidation)
 const byHost  = new Map();
 
@@ -89,6 +91,7 @@ function createInvite(suiteId, suiteName, hostUid) {
 
   byToken.set(inviteToken, record);
   byCode.set(inviteCode, inviteToken);
+  expiredCodes.delete(inviteCode);
 
   if (!byHost.has(hostUid)) byHost.set(hostUid, new Set());
   byHost.get(hostUid).add(inviteToken);
@@ -103,6 +106,11 @@ function getByCode(code) {
   if (!token) return null;
   const rec = byToken.get(token);
   return rec && rec.isActive ? rec : null;
+}
+
+/** Check whether a 5-digit code was previously active and has been revoked/expired. */
+function isExpiredCode(code) {
+  return expiredCodes.has(String(code));
 }
 
 /** Look up an active invite by its token. Returns record or null. */
@@ -166,6 +174,9 @@ function _deactivate(token, code) {
   const rec = byToken.get(token);
   if (rec) rec.isActive = false;
   byCode.delete(code);
+  if (code) {
+    expiredCodes.set(String(code), { suiteId: rec ? rec.suiteId : null, deactivatedAt: Date.now() });
+  }
   // Keep byToken entry (for audit / token lookup to return 'expired')
 }
 
@@ -203,6 +214,7 @@ module.exports = {
   getOrCreateInvite,
   getActiveInvite,
   getByCode,
+  isExpiredCode,
   getByToken,
   invalidateHostInvites,
   activeCount,
