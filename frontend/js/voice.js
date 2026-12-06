@@ -296,6 +296,11 @@ async function endVoiceCall() {
 async function _ensureVoiceRoom(passiveOnly) {
   if (!_voiceSuiteId || !_voiceUserId || typeof RoomManager === 'undefined') return null;
   if (_room) {
+    if (_room.signal && typeof _room.signal.isAlive === 'function' && !_room.signal.isAlive()) {
+      if (typeof _room.signal.ensureConnected === 'function') {
+        try { await _room.signal.ensureConnected(); } catch (_) {}
+      }
+    }
     if (!passiveOnly && _room.pcm && typeof _room.pcm.upgradeToActive === 'function') {
       if (_localStream) {
         await _room.pcm.upgradeToActive(_localStream);
@@ -322,6 +327,7 @@ async function _ensureVoiceRoom(passiveOnly) {
       });
 
       _setupAutoplayUnlock();
+      window.removeEventListener('beforeunload', cleanupVoice);
       window.addEventListener('beforeunload', cleanupVoice);
       console.info('[Voice] ✅ Joined voiceSignaling room.');
       return _room;

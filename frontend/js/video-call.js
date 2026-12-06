@@ -181,21 +181,22 @@ async function _startVideoCall(targetUid, inviteContext) {
   _setVCStatus('Requesting camera…');
   _showVCOverlay(true);
 
-  // Acquire camera + mic stream
+  // Acquire camera + mic stream (with audio-only fallback if camera unavailable)
   _vcLocalStream = await MediaManager.getCameraAndMic();
   if (!_vcLocalStream) {
-    _setVCStatus('Camera unavailable');
+    _setVCStatus('Camera & mic unavailable');
     _updateCamBtnState(false, false);
     _showVCOverlay(false);
     return;
   }
 
-  console.info('[VideoCall] Camera stream acquired. Upgrading to active signaling.');
+  const isAudioOnly = Boolean(_vcLocalStream._audioOnly || _vcLocalStream.getVideoTracks().length === 0);
+  console.info(`[VideoCall] Media stream acquired (audioOnly=${isAudioOnly}). Upgrading to active signaling.`);
   _vcMicMuted  = false;
-  _vcCameraOff = false;
+  _vcCameraOff = isAudioOnly;
   _vcInCall    = true;
   if (typeof AppState !== 'undefined') {
-    AppState.camOn = true;
+    AppState.camOn = !isAudioOnly;
     AppState.activeCallState = 'video';
   }
   if (typeof setVoiceMute === 'function') setVoiceMute(false);
@@ -203,32 +204,43 @@ async function _startVideoCall(targetUid, inviteContext) {
 
   // Render local tile
   _renderVCLocalTile();
-
-  // Leave passive room before joining active
-  if (_vcPassiveRoom) {
-    try { await _vcPassiveRoom.leave(); } catch (_) {}
-    _vcPassiveRoom = null;
-  }
+  _setVCStatus(targetUid ? 'Calling…' : 'Connecting…');
 
   const path = 'suites/' + _vcSuiteId + '/videoSignaling';
-  console.info(`[VideoCall] Joining videoSignaling as ACTIVE sender — path=${path}`);
 
-  try {
-    _vcRoom = await RoomManager.join({
-      roomPath:    path,
-      myUid:       _vcUserId,
-      myName:      _vcUserName,
-      localStream: _vcLocalStream,
-      receiveOnly: false,
-      onTrack:     _vcOnTrack,
-      onPeerLeft:  _vcOnPeerLeft,
-      onCallSignal: _handleVideoCallSignal,
-    });
-  } catch (error) {
-    console.error('[VideoCall] Active room join failed:', error.message);
-    if (typeof showToast === 'function') showToast('main-toast', '❌ Could not connect to the video call. Check the server connection and try again.', 'dark');
-    await _doLeaveVideoCall();
-    return;
+  // Upgrade existing live passive signaling room in-place so we don't emit a
+  // spurious peer-left to the remote caller/receiver during call setup.
+  if (_vcPassiveRoom && _vcPassiveRoom.signal && typeof _vcPassiveRoom.signal.isAlive === 'function' && _vcPassiveRoom.signal.isAlive()) {
+    console.info('[VideoCall] Upgrading existing passive videoSignaling connection to active sender.');
+    _vcRoom = _vcPassiveRoom;
+    _vcPassiveRoom = null;
+    if (_vcRoom.pcm && typeof _vcRoom.pcm.upgradeToActive === 'function') {
+      await _vcRoom.pcm.upgradeToActive(_vcLocalStream);
+    }
+  } else {
+    if (_vcPassiveRoom) {
+      try { await _vcPassiveRoom.leave(); } catch (_) {}
+      _vcPassiveRoom = null;
+    }
+
+    console.info(`[VideoCall] Joining videoSignaling as ACTIVE sender — path=${path}`);
+    try {
+      _vcRoom = await RoomManager.join({
+        roomPath:    path,
+        myUid:       _vcUserId,
+        myName:      _vcUserName,
+        localStream: _vcLocalStream,
+        receiveOnly: false,
+        onTrack:     _vcOnTrack,
+        onPeerLeft:  _vcOnPeerLeft,
+        onCallSignal: _handleVideoCallSignal,
+      });
+    } catch (error) {
+      console.error('[VideoCall] Active room join failed:', error.message);
+      if (typeof showToast === 'function') showToast('main-toast', '❌ Could not connect to the video call. Check the server connection and try again.', 'dark');
+      await _doLeaveVideoCall();
+      return;
+    }
   }
 
   if (!_vcRoom) {
@@ -247,8 +259,9 @@ async function _startVideoCall(targetUid, inviteContext) {
     }
   }
 
-  _setVCStatus('In call');
-  _updateCamBtnState(true, false);
+  _setVCStatus(targetUid ? 'Ringing…' : 'Connected (waiting for peers)');
+  _updateCamBtnState(true, _vcCameraOff);
+  window.removeEventListener('beforeunload', cleanupVideoCall);
   window.addEventListener('beforeunload', cleanupVideoCall);
   console.info('[VideoCall] ✅ Active video call started.');
 }
@@ -442,6 +455,13 @@ async function toggleVideoCamera() {
     return;
   }
 
+  if (_vcLocalStream && _vcLocalStream.getVideoTracks().length === 0) {
+    if (typeof showToast === 'function') {
+      showToast('main-toast', '📹 No camera track available (audio-only mode).', 'dark');
+    }
+    return;
+  }
+
   _vcCameraOff = !_vcCameraOff;
   if (typeof AppState !== 'undefined') AppState.camOn = !_vcCameraOff;
   if (_vcLocalStream) {
@@ -525,6 +545,7 @@ function _vcOnTrackPassive(peerId, stream, track) {
   _setVCStatus('Receiving video…');
 
   _renderOrUpdateRemoteTile(peerId, stream, track);
+  _setVCStatus('In call');
 }
 
 function _vcOnTrack(peerId, stream, track) {
@@ -539,6 +560,7 @@ function _vcOnTrack(peerId, stream, track) {
   }
 
   _renderOrUpdateRemoteTile(peerId, stream, track);
+  _setVCStatus('In call');
 }
 
 function _renderOrUpdateRemoteTile(peerId, stream, track) {
@@ -689,6 +711,8 @@ function _vcOnPeerLeft(peerId) {
       if (grid && grid.querySelectorAll('.vc-tile').length === 0 && !_vcInCall) {
         _showVCOverlay(false);
         _setVCStatus('');
+      } else if (_vcInCall) {
+        _updateVCGridLayout();
       }
     }, 200);
   }

@@ -221,6 +221,17 @@ const MediaManager = (function () {
       }
     }
 
+    // All video+audio attempts exhausted — try audio-only fallback so call stays alive
+    try {
+      const audioOnlyStream = await navigator.mediaDevices.getUserMedia({ audio: AUD, video: false });
+      audioOnlyStream._audioOnly = true;
+      console.warn('[MediaManager] Camera unavailable — continuing with audio-only stream.');
+      if (typeof showToast === 'function') {
+        showToast('main-toast', '🎙️ Camera unavailable — joined with audio only.', 'dark');
+      }
+      return audioOnlyStream;
+    } catch (_) {}
+
     // All attempts exhausted
     const finalMsg = _describeMediaError(lastError, 'camera/microphone');
     console.error('[MediaManager] ❌ All getCameraAndMic attempts failed. Last error:', lastError);
@@ -1041,15 +1052,22 @@ const PeerConnectionManager = (function () {
         if (state === 'failed') {
           console.warn(`[PCM:${myUid.slice(0,6)}] Connection FAILED for ${peerId.slice(0,6)} — triggering ICE restart`);
           ConnectionRecovery.restartIce(pc, peerId, myUid, signal);
+        } else if (state === 'disconnected') {
+          console.warn(`[PCM:${myUid.slice(0,6)}] Connection DISCONNECTED for ${peerId.slice(0,6)} — waiting for recovery`);
+          setTimeout(() => {
+            if (pc.connectionState === 'disconnected') {
+              ConnectionRecovery.restartIce(pc, peerId, myUid, signal);
+            }
+          }, 2000);
         }
         if (state === 'closed' || state === 'disconnected') {
           if (typeof onPeerLeft === 'function') {
             setTimeout(() => {
               if (pc.connectionState === 'disconnected' || pc.connectionState === 'closed') {
-                console.info(`[PCM:${myUid.slice(0,6)}] Peer ${peerId.slice(0,6)} left (grace period expired)`);
+                console.info(`[PCM:${myUid.slice(0,6)}] Peer ${peerId.slice(0,6)} left (recovery window expired)`);
                 onPeerLeft(peerId);
               }
-            }, 5000);
+            }, 12000);
           }
         }
       };
@@ -1322,13 +1340,36 @@ const PeerConnectionManager = (function () {
     /**
      * Upgrade this PCM from receive-only to active sender mode.
      * Clears _receiveOnly so onnegotiationneeded will now send offers,
-     * then adds the new local stream to all existing peer connections.
-     * This triggers renegotiation with each peer — no reconnection needed.
+     * adds the new local stream to all existing peer connections,
+     * and initiates connections to any known peers in the room.
      */
     async function upgradeToActive(newStream) {
-      console.info(`[PCM] upgradeToActive: clearing receiveOnly, adding stream to ${Object.keys(peerConnections).length} peer(s)`);
+      console.info(`[PCM] upgradeToActive: clearing receiveOnly, adding stream to ${Object.keys(peerConnections).length} existing peer(s)`);
       _receiveOnly = false;
       if (newStream) await addLocalStream(newStream);
+      if (signal && typeof signal.getPresence === 'function') {
+        try {
+          const peers = await signal.getPresence();
+          const peerIds = Object.keys(peers).filter(id => id && id !== myUid && peers[id] && peers[id].online);
+          for (const pid of peerIds) {
+            if (!peerConnections[pid] || peerConnections[pid].connectionState === 'closed' || peerConnections[pid].connectionState === 'failed') {
+              await connectToPeer(pid);
+            }
+          }
+        } catch (e) {
+          console.warn('[PCM] upgradeToActive peer discovery warning:', e.message);
+        }
+      }
+    }
+
+    /** Downgrade back to passive receive-only mode without closing signaling */
+    async function downgradeToPassive() {
+      _receiveOnly = true;
+      await clearLocalTracks();
+    }
+
+    function isReceiveOnly() {
+      return _receiveOnly;
     }
 
     /** Get a specific peer connection */
@@ -1352,6 +1393,8 @@ const PeerConnectionManager = (function () {
       addLocalStream,
       clearLocalTracks,
       upgradeToActive,
+      downgradeToPassive,
+      isReceiveOnly,
       getPeer,
       getPeerIds,
     };
@@ -1510,9 +1553,10 @@ const RoomManager = (function () {
     });
 
     signal.onPeerJoined((peerId, peerData) => {
+      const isRo = pcm.isReceiveOnly();
       console.log(`[VideoDebug] peer discovered=${peerId}`);
-      console.info(`[RoomManager] peer joined: ${peerData.name || peerId} (receiveOnly=${_ro})`);
-      if (!_ro) {
+      console.info(`[RoomManager] peer joined: ${peerData.name || peerId} (receiveOnly=${isRo})`);
+      if (!isRo) {
         // Active participants initiate connections to new peers.
         // Receive-only participants wait for the active peer's offer.
         console.log(`[VideoDebug] connectToPeer=${peerId}`);
