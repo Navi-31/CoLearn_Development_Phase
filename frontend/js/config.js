@@ -195,6 +195,8 @@
     IS_GITHUB_PAGES: isGitHubPages,
     IS_CONFIGURED: isConfigured,
     IS_CROSS_ORIGIN: isCrossOrigin,
+    MIXED_CONTENT_BLOCKED: Boolean(window.location.protocol === 'https:' && apiBase.startsWith('http://')),
+    CONFIG_ERROR: null,
     BASE_PATH: basePath,
 
     /**
@@ -225,6 +227,24 @@
   /* ── 8. Asynchronous Centralized Config Loader ─────────────── */
   let _configPromise = null;
 
+  async function _fetchPublicJsonWithTimeout(url, timeoutMs) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const response = await fetch(url, {
+        cache: 'no-store',
+        headers: { 'Accept': 'application/json' },
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status} ${response.statusText}`);
+      }
+      return await response.json();
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   async function loadPublicConfig() {
     // Local development does not require remote public.json fetching
     if (isLocalDev) {
@@ -233,6 +253,7 @@
 
     // Explicit runtime manual override takes precedence
     if (explicitBackendUrl) {
+      window.CONFIG.MIXED_CONTENT_BLOCKED = Boolean(window.location.protocol === 'https:' && window.CONFIG.API_BASE.startsWith('http://'));
       return window.CONFIG;
     }
 
@@ -242,78 +263,104 @@
     const configPath = `${basePath.replace(/\/$/, '')}/config/public.json`;
     const resolvedUrl = new URL(configPath, window.location.origin).href;
 
-    try {
-      // Use cache: 'no-store' and a timestamp query to bypass GitHub Pages / browser caching
-      const fetchUrl = `${resolvedUrl}?_t=${Date.now()}`;
-      const response = await fetch(fetchUrl, {
-        cache: 'no-store',
-        headers: { 'Accept': 'application/json' },
-      });
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        // Use cache: 'no-store' and a timestamp query to bypass GitHub Pages / mobile browser caching
+        const fetchUrl = `${resolvedUrl}?_t=${Date.now()}_${attempt}`;
+        const data = await _fetchPublicJsonWithTimeout(fetchUrl, 8000);
+        if (data && typeof data.backendUrl === 'string' && data.backendUrl.trim()) {
+          const publicBackend = data.backendUrl.trim().replace(/\/$/, '');
+          window.CONFIG.API_BASE = publicBackend;
+          window.CONFIG.IS_CONFIGURED = true;
+          window.CONFIG.CONFIG_ERROR = null;
+          window.CONFIG.MIXED_CONTENT_BLOCKED = Boolean(
+            window.location.protocol === 'https:' && publicBackend.startsWith('http://')
+          );
 
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status} ${response.statusText}`);
-      }
+          if (window.CONFIG.MIXED_CONTENT_BLOCKED) {
+            console.error(
+              `[CoLearn Config] 🔒 Mixed-content detected: HTTPS frontend (${window.location.origin}) cannot call HTTP backend (${publicBackend}). Use HTTPS (e.g. Tailscale Serve/Funnel or Tunnelto).`
+            );
+          }
 
-      const data = await response.json();
-      if (data && typeof data.backendUrl === 'string' && data.backendUrl.trim()) {
-        const publicBackend = data.backendUrl.trim().replace(/\/$/, '');
-        window.CONFIG.API_BASE = publicBackend;
-        window.CONFIG.IS_CONFIGURED = true;
+          if (data.firebase && typeof data.firebase === 'object') {
+            window.CONFIG.FIREBASE = Object.assign({}, window.CONFIG.FIREBASE, data.firebase);
+            window.__FIREBASE_CONFIG__ = window.CONFIG.FIREBASE;
+          }
 
-        if (data.firebase && typeof data.firebase === 'object') {
-          window.CONFIG.FIREBASE = Object.assign({}, window.CONFIG.FIREBASE, data.firebase);
-          window.__FIREBASE_CONFIG__ = window.CONFIG.FIREBASE;
+          // Dynamically derive WebSocket URL (https -> wss, http -> ws, append /ws/video)
+          try {
+            const parsed = new URL(publicBackend);
+            const proto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+            window.CONFIG.WS_URL = `${proto}//${parsed.host}/ws/video`;
+            window.CONFIG.IS_CROSS_ORIGIN = (parsed.origin !== currentOrigin);
+          } catch (_) {
+            window.CONFIG.WS_URL = publicBackend.replace(/^http/, 'ws') + '/ws/video';
+          }
+
+          console.info(`[CoLearn Config] 🌐 Centralized public configuration loaded from ${configPath}:`, {
+            backendUrl: window.CONFIG.API_BASE,
+            wsUrl: window.CONFIG.WS_URL,
+            mixedContentBlocked: window.CONFIG.MIXED_CONTENT_BLOCKED,
+          });
+          return window.CONFIG;
         }
-
-        // Dynamically derive WebSocket URL (https -> wss, http -> ws, append /ws/video)
-        try {
-          const parsed = new URL(publicBackend);
-          const proto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
-          window.CONFIG.WS_URL = `${proto}//${parsed.host}/ws/video`;
-          window.CONFIG.IS_CROSS_ORIGIN = (parsed.origin !== currentOrigin);
-        } catch (_) {
-          window.CONFIG.WS_URL = publicBackend.replace(/^http/, 'ws') + '/ws/video';
-        }
-
-        console.info(`[CoLearn Config] 🌐 Centralized public configuration loaded from ${configPath}:`, {
-          backendUrl: window.CONFIG.API_BASE,
-          wsUrl: window.CONFIG.WS_URL,
-        });
-        return window.CONFIG;
-      } else {
         throw new Error('public.json missing valid "backendUrl" property.');
+      } catch (err) {
+        lastErr = err;
+        if (attempt === 0) {
+          console.warn(`[CoLearn Config] ⚠️ public.json fetch attempt 1 failed (${err.message}), retrying…`);
+        }
       }
-    } catch (err) {
-      console.warn(`[CoLearn Config] ⚠️ Could not fetch centralized ${configPath}: ${err.message}.`);
-      // If fallback URL available, ensure it is configured
-      if (!window.CONFIG.API_BASE && (fallbackTunneltoUrl || metaBackendUrl)) {
-        const fallbackUrl = fallbackTunneltoUrl || metaBackendUrl;
-        window.CONFIG.API_BASE = fallbackUrl;
-        window.CONFIG.IS_CONFIGURED = true;
-        try {
-          const parsed = new URL(fallbackUrl);
-          const proto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
-          window.CONFIG.WS_URL = `${proto}//${parsed.host}/ws/video`;
-          window.CONFIG.IS_CROSS_ORIGIN = (parsed.origin !== currentOrigin);
-        } catch (_) {}
-      }
-
-      if (!window.CONFIG.API_BASE && isGitHubPages) {
-        console.error(
-          '[CoLearn Config] Public backend URL is NOT configured.\n' +
-          'Please ensure frontend/config/public.json exists and has a valid "backendUrl".'
-        );
-      }
-      return window.CONFIG;
     }
+
+    const errMessage = lastErr ? lastErr.message : 'Unknown config error';
+    window.CONFIG.CONFIG_ERROR = errMessage;
+    console.warn(`[CoLearn Config] ⚠️ Could not fetch centralized ${configPath}: ${errMessage}.`);
+    // If fallback URL available, ensure it is configured
+    if (!window.CONFIG.API_BASE && (fallbackTunneltoUrl || metaBackendUrl)) {
+      const fallbackUrl = fallbackTunneltoUrl || metaBackendUrl;
+      window.CONFIG.API_BASE = fallbackUrl;
+      window.CONFIG.IS_CONFIGURED = true;
+      window.CONFIG.MIXED_CONTENT_BLOCKED = Boolean(window.location.protocol === 'https:' && fallbackUrl.startsWith('http://'));
+      try {
+        const parsed = new URL(fallbackUrl);
+        const proto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+        window.CONFIG.WS_URL = `${proto}//${parsed.host}/ws/video`;
+        window.CONFIG.IS_CROSS_ORIGIN = (parsed.origin !== currentOrigin);
+      } catch (_) {}
+    }
+
+    if (!window.CONFIG.API_BASE && isGitHubPages) {
+      console.error(
+        '[CoLearn Config] Public backend URL is NOT configured.\n' +
+        'Please ensure frontend/config/public.json exists and has a valid "backendUrl".'
+      );
+    }
+    return window.CONFIG;
   }
 
   function ensureConfigReady() {
-    if (!_configPromise) {
+    if (!_configPromise || (window.CONFIG && window.CONFIG.CONFIG_ERROR && !window.CONFIG.API_BASE)) {
       _configPromise = loadPublicConfig();
     }
     return _configPromise;
   }
+
+  window.getCoLearnConfigDiagnostics = function () {
+    return {
+      env: window.CONFIG.ENV,
+      isProduction: window.CONFIG.IS_PRODUCTION,
+      isGitHubPages: window.CONFIG.IS_GITHUB_PAGES,
+      isConfigured: window.CONFIG.IS_CONFIGURED,
+      isCrossOrigin: window.CONFIG.IS_CROSS_ORIGIN,
+      mixedContentBlocked: window.CONFIG.MIXED_CONTENT_BLOCKED,
+      apiBase: window.CONFIG.API_BASE || '(empty)',
+      wsUrl: window.CONFIG.WS_URL || '(empty)',
+      configError: window.CONFIG.CONFIG_ERROR,
+    };
+  };
 
   // Immediately initiate public configuration fetch
   ensureConfigReady();
