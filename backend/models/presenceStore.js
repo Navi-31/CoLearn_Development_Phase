@@ -46,6 +46,13 @@ function pruneSuite(suiteId, now = Date.now()) {
   return changed;
 }
 
+/**
+ * Return a snapshot of currently online members in a suite after pruning
+ * expired sessions.
+ *
+ * @param {string} suiteId
+ * @returns {Record<string, { uid: string, name: string, isHost: boolean, online: boolean, onlineAt: number, lastSeen: number, sessionCount: number }>}
+ */
 function getSuitePresence(suiteId) {
   if (!suiteId) return {};
   pruneSuite(suiteId);
@@ -69,6 +76,19 @@ function getSuitePresence(suiteId) {
   return result;
 }
 
+/**
+ * Register, refresh, or remove a single tab/device session for a suite member.
+ * A member remains online while at least one active session exists.
+ *
+ * @param {object} params
+ * @param {string} params.suiteId
+ * @param {string} params.uid
+ * @param {string} params.sessionId
+ * @param {'online'|'offline'} params.status
+ * @param {string} [params.name]
+ * @param {boolean} [params.isHost]
+ * @returns {{ changed: boolean, presence: object }}
+ */
 function updatePresenceSession({ suiteId, uid, sessionId, status, name, isHost }) {
   if (!suiteId || !uid || !sessionId) {
     return { changed: false, presence: getSuitePresence(suiteId) };
