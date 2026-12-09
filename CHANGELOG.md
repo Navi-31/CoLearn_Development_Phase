@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Real-Time Presence & Collaboration
+- Added authoritative multi-session suite presence store (`backend/models/presenceStore.js`) with server timestamps, 45s TTL pruning, and SSE `presence` broadcasts
+- Synchronized per-tab session IDs across RTDB and backend heartbeat/visibility listeners so closing one tab does not mark a user offline while another session remains active
+
+### WebRTC Video, Screen Sharing & Mobile Compatibility
+- Fixed receiver-side remote camera tile rendering for tracks arriving prior to call acceptance and hardened `track.onmute`/`onunmute` and autoplay recovery
+- Added screen-share viewer waiting/error status indicators, shared audio mute toggle, and viewer close control without stopping presenter sessions
+- Added feature-detected `MediaManager.getDisplayMediaCapability()` with mobile constraint fallback and responsive portrait/landscape viewer sizing
+
+### Backend, Performance & Auth Resilience
+- Added 30s WebSocket ping/pong heartbeat sweep, duplicate session replacement, and `safeWsSend` error isolation on `/ws/video`
+- Deduplicated suite list and document list API fetches, added render-signature DOM diffing for member and document grids, and added modal keyboard `Escape` + focus restoration
+- Added shared Firebase initialization mutex (`_initInFlightPromise`), single-flight ID token refresh on `401`, and idempotent-only transient retries in `apiFetch`
+
+---
+
 ## [1.0.0] — 2025-07-19
 
 ### Summary
