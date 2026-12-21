@@ -385,13 +385,18 @@ async function sendResetOTP(req, res) {
   console.log(`[OTP] [${requestId}] Password-reset OTP generated for ${maskEmail(email)}`);
 
   try {
-    await emailService.sendResetOTPEmail(email, otp, requestId);
+    const delivery = await emailService.sendResetOTPEmail(email, otp, requestId);
     store.setCooldown(email);
-    store.recordSent();
-    console.log(`[OTP] [${requestId}] Reset OTP email delivered to ${maskEmail(email)}`);
+    if (delivery.status === 'accepted') {
+      store.recordSent();
+      console.log(`[OTP] [${requestId}] Reset OTP accepted by SMTP for ${maskEmail(email)}`);
+    } else {
+      store.recordFailed();
+      console.warn(`[OTP] [${requestId}] Reset OTP development console fallback; email not sent.`);
+    }
   } catch (e) {
     store.recordFailed();
-    console.error(`[sendResetOTP] [${requestId}] Email delivery failed:`, e.message);
+    console.error(`[sendResetOTP] [${requestId}] Email delivery failed: ${emailService.describeDeliveryError(e)}`);
     store.releaseSendLock(email);
     const msg = 'Email delivery failed. Please check SMTP configuration or try again.';
     return res.status(503).json({
@@ -570,13 +575,18 @@ async function sendOTP(req, res) {
   console.log(`[OTP] [${requestId}] Signup OTP generated for ${maskEmail(email)}`);
 
   try {
-    await emailService.sendOTPEmail(email, otp, requestId);
+    const delivery = await emailService.sendOTPEmail(email, otp, requestId);
     store.setCooldown(email);
-    store.recordSent();
-    console.log(`[OTP] [${requestId}] Signup OTP email delivered to ${maskEmail(email)}`);
+    if (delivery.status === 'accepted') {
+      store.recordSent();
+      console.log(`[OTP] [${requestId}] Signup OTP accepted by SMTP for ${maskEmail(email)}`);
+    } else {
+      store.recordFailed();
+      console.warn(`[OTP] [${requestId}] Signup OTP development console fallback; email not sent.`);
+    }
   } catch (err) {
     store.recordFailed();
-    console.error(`[sendOTP] [${requestId}] Email delivery failed:`, err.message);
+    console.error(`[sendOTP] [${requestId}] Email delivery failed: ${emailService.describeDeliveryError(err)}`);
     store.releaseSendLock(email);
     const msg = 'Email delivery failed. Please check SMTP configuration or try again.';
     return res.status(503).json({

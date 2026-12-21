@@ -21,6 +21,32 @@
 
 const emailConfig = require('../config/email');
 
+// Report useful SMTP metadata without logging message bodies or credentials.
+function describeDeliveryError(err) {
+  const code = typeof err?.code === 'string' && /^[A-Z0-9_]+$/.test(err.code)
+    ? err.code : 'UNKNOWN';
+  const responseCode = Number.isInteger(err?.responseCode) ? err.responseCode : null;
+  const knownMessages = [
+    'self-signed certificate in certificate chain',
+    'certificate has expired',
+    'Username and Password not accepted',
+    'Connection timeout',
+    'Greeting never received',
+  ];
+  const message = knownMessages.find(value =>
+    String(err?.message || '').toLowerCase().includes(value.toLowerCase())
+  );
+  return [code, responseCode && `SMTP ${responseCode}`, message].filter(Boolean).join(' | ');
+}
+
+function confirmAcceptance(info) {
+  if (!Array.isArray(info?.accepted) || info.accepted.length === 0) {
+    const err = new Error('SMTP did not accept the recipient.');
+    err.code = 'SMTP_NOT_ACCEPTED';
+    throw err;
+  }
+}
+
 /* ══════════════════════════════════════════════════════════════
    HTML HELPERS
    ══════════════════════════════════════════════════════════════ */
@@ -132,7 +158,7 @@ async function sendEmailCore(toEmail, subject, html, text, purpose) {
     } else if (msg.includes('421') || msg.includes('451') || msg.includes('rate') || msg.includes('quota')) {
       console.error(`[Email] ✗ GMAIL RATE LIMIT EXCEEDED — wait 24h | purpose=${purpose}`);
     } else {
-      console.error(`[Email] ✗ SEND FAILED — ${err.code || err.message || 'unknown'} | purpose=${purpose}`);
+    console.error(`[Email] ✗ SEND FAILED — ${describeDeliveryError(err)} | purpose=${purpose}`);
     }
 
     // Re-throw so the route handler can return a meaningful error to the client
@@ -142,11 +168,12 @@ async function sendEmailCore(toEmail, subject, html, text, purpose) {
   // Safe success log — no OTP, no subject content
   const div = '─'.repeat(52);
   console.log(`\n${div}`);
-  console.log(`  ✅ OTP Email Sent`);
+  console.log(`  SMTP send completed | purpose=${purpose} | accepted=${info.accepted?.length || 0}`);
   console.log(`  Recipient  : ${recipient}`);
   console.log(`  Purpose    : ${purpose}`);
   console.log(`  Message-ID : ${info.messageId}`);
   console.log(`${div}\n`);
+  return info;
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -199,7 +226,7 @@ async function sendOTPEmail(toEmail, otp, requestId) {
   if (!emailConfig.configured || !emailConfig.verified) {
     if (!emailConfig.IS_PROD) {
       consoleFallback('Signup OTP', toEmail, otp, requestId);
-      return;   // dev mode — success without real send
+      return { status: 'console_fallback' };
     }
     const err = new Error('SMTP email service is not configured or verified.');
     err.code = 'SMTP_FAILED';
@@ -231,12 +258,15 @@ async function sendOTPEmail(toEmail, otp, requestId) {
   ].join('\n');
 
   try {
-    await sendEmailCore(toEmail, 'CoLearn — Verify Your Email', html, text, 'Signup OTP');
+    const info = await sendEmailCore(toEmail, 'CoLearn — Verify Your Email', html, text, 'Signup OTP');
+    confirmAcceptance(info);
+    return { status: 'accepted' };
   } catch (err) {
+    console.error(`[Email] Signup SMTP failed: ${describeDeliveryError(err)}`);
     if (!emailConfig.IS_PROD) {
-      console.warn(`[Email] SMTP delivery failed in development mode (${err.message}). Falling back to server console.`);
+      console.warn('[Email] Development console fallback; no email was accepted.');
       consoleFallback('Signup OTP', toEmail, otp, requestId);
-      return;
+      return { status: 'console_fallback' };
     }
     throw err;
   }
@@ -255,7 +285,7 @@ async function sendResetOTPEmail(toEmail, otp, requestId) {
   if (!emailConfig.configured || !emailConfig.verified) {
     if (!emailConfig.IS_PROD) {
       consoleFallback('Password Reset OTP', toEmail, otp, requestId);
-      return;   // dev mode — success without real send
+      return { status: 'console_fallback' };
     }
     const err = new Error('SMTP email service is not configured or verified.');
     err.code = 'SMTP_FAILED';
@@ -288,12 +318,15 @@ async function sendResetOTPEmail(toEmail, otp, requestId) {
   ].join('\n');
 
   try {
-    await sendEmailCore(toEmail, 'CoLearn — Password Reset Code', html, text, 'Password Reset OTP');
+    const info = await sendEmailCore(toEmail, 'CoLearn — Password Reset Code', html, text, 'Password Reset OTP');
+    confirmAcceptance(info);
+    return { status: 'accepted' };
   } catch (err) {
+    console.error(`[Email] Reset SMTP failed: ${describeDeliveryError(err)}`);
     if (!emailConfig.IS_PROD) {
-      console.warn(`[Email] SMTP delivery failed in development mode (${err.message}). Falling back to server console.`);
+      console.warn('[Email] Development console fallback; no email was accepted.');
       consoleFallback('Password Reset OTP', toEmail, otp, requestId);
-      return;
+      return { status: 'console_fallback' };
     }
     throw err;
   }
@@ -403,4 +436,4 @@ async function sendInviteEmail(toEmail, suiteName, inviteCode, inviteUrl) {
   );
 }
 
-module.exports = { sendOTPEmail, sendResetOTPEmail, sendInviteEmail };
+module.exports = { sendOTPEmail, sendResetOTPEmail, sendInviteEmail, describeDeliveryError };
