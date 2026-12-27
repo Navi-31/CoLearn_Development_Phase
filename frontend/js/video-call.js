@@ -628,7 +628,12 @@ function _renderOrUpdateRemoteTile(peerId, stream, track) {
 
     const lbl = document.createElement('div');
     lbl.className = 'vc-tile-label';
-    lbl.textContent = peerName;
+    const dot = document.createElement('span');
+    dot.className = 'vc-tile-dot';
+    const nameSpan = document.createElement('span');
+    nameSpan.textContent = peerName;
+    lbl.appendChild(dot);
+    lbl.appendChild(nameSpan);
     tile.appendChild(lbl);
 
     const audioBtn = document.createElement('button');
@@ -790,18 +795,31 @@ function _vcOnPeerLeft(peerId) {
 }
 
 /* ── Tile Rendering Helpers ──────────────────────────────────── */
+function _vcBuildTileLabel(text) {
+  const lbl = document.createElement('div');
+  lbl.className = 'vc-tile-label';
+  const dot = document.createElement('span');
+  dot.className = 'vc-tile-dot';
+  const span = document.createElement('span');
+  span.textContent = text;
+  lbl.appendChild(dot);
+  lbl.appendChild(span);
+  return lbl;
+}
+
 function _renderVCLocalTile() {
   const grid = document.getElementById('vc-grid');
   if (!grid) return;
   const existing = document.getElementById('vc-tile-local');
   if (existing) existing.remove();
 
+  const camOn = !_vcCameraOff && _vcLocalStream;
   const tile = document.createElement('div');
-  tile.className = 'vc-tile';
+  tile.className = 'vc-tile' + (camOn ? '' : ' vc-tile-cam-off');
   tile.id = 'vc-tile-local';
   tile.onclick = () => pinParticipant('local');
 
-  if (!_vcCameraOff && _vcLocalStream) {
+  if (camOn) {
     const v = document.createElement('video');
     v.autoplay    = true;
     v.muted       = true;
@@ -812,13 +830,11 @@ function _renderVCLocalTile() {
     tile.appendChild(_vcMakeAvatar(_vcUserName, 'Camera Off'));
   }
 
-  const lbl = document.createElement('div');
-  lbl.className = 'vc-tile-label';
-  lbl.textContent = (_vcUserName || 'You') + ' (You)';
-  tile.appendChild(lbl);
+  tile.appendChild(_vcBuildTileLabel((_vcUserName || 'You') + ' (You)'));
 
   grid.insertBefore(tile, grid.firstChild);
   _updateVCGridLayout();
+  _updateMinimizedVideoPreview();
 }
 
 function _updateVCLocalTile() {
@@ -826,7 +842,10 @@ function _updateVCLocalTile() {
   if (!tile) return;
   tile.innerHTML = '';
 
-  if (!_vcCameraOff && _vcLocalStream) {
+  const camOn = !_vcCameraOff && _vcLocalStream;
+  tile.classList.toggle('vc-tile-cam-off', !camOn);
+
+  if (camOn) {
     const v = document.createElement('video');
     v.autoplay = true; v.muted = true; v.playsInline = true;
     v.srcObject = _vcLocalStream;
@@ -835,10 +854,8 @@ function _updateVCLocalTile() {
     tile.appendChild(_vcMakeAvatar(_vcUserName, 'Camera Off'));
   }
 
-  const lbl = document.createElement('div');
-  lbl.className = 'vc-tile-label';
-  lbl.textContent = (_vcUserName || 'You') + ' (You)';
-  tile.appendChild(lbl);
+  tile.appendChild(_vcBuildTileLabel((_vcUserName || 'You') + ' (You)'));
+  _updateMinimizedVideoPreview();
 }
 
 function _updateVCGridLayout() {
@@ -846,8 +863,73 @@ function _updateVCGridLayout() {
   if (!grid) return;
   const count = grid.querySelectorAll('.vc-tile').length;
   grid.dataset.count = String(Math.min(count, 9));
+  const titleEl = document.getElementById('vc-suite-title');
+  if (titleEl) {
+    const suiteName = window.AppState && window.AppState.currentSuite
+      ? (window.AppState.currentSuite.name || window.AppState.currentSuite.title || '')
+      : '';
+    titleEl.textContent = suiteName ? `${suiteName} — Live Video Call` : 'Live Video Call';
+  }
   if (_vcInCall) {
-    _setVCStatus(count > 1 ? count + ' participants' : 'Just you');
+    _setVCStatus(count === 1 ? '1 Participant' : `${count} Participants`);
+  }
+  _updateMinimizedVideoPreview();
+}
+
+function _updateMinimizedVideoPreview() {
+  const miniVideo = document.getElementById('vc-mini-video');
+  const miniPlaceholder = document.getElementById('vc-mini-placeholder');
+  const miniAvatar = document.getElementById('vc-mini-avatar');
+  const miniName = document.getElementById('vc-mini-name');
+  if (!miniVideo || !miniPlaceholder) return;
+
+  let targetName = _vcUserName || 'You';
+  let targetStream = (!_vcCameraOff && _vcLocalStream) ? _vcLocalStream : null;
+  let isHost = !!(window.AppState && window.AppState.currentSuite && window.AppState.currentUser &&
+    window.AppState.currentSuite.hostUid === window.AppState.currentUser.uid);
+
+  const remoteEntries = Object.entries(_vcParticipants || {});
+  if (_vcPinnedPeer && _vcPinnedPeer !== 'local' && _vcParticipants[_vcPinnedPeer]) {
+    const p = _vcParticipants[_vcPinnedPeer];
+    targetName = p.name || _resolvePeerName(_vcPinnedPeer);
+    targetStream = p.stream || null;
+    isHost = false;
+  } else if (!targetStream && remoteEntries.length > 0) {
+    const [peerId, p] = remoteEntries[0];
+    targetName = p.name || _resolvePeerName(peerId);
+    targetStream = p.stream || null;
+    isHost = false;
+  }
+
+  if (miniName) {
+    miniName.innerHTML = '';
+    const nSpan = document.createElement('span');
+    nSpan.textContent = targetName;
+    miniName.appendChild(nSpan);
+    if (isHost) {
+      const hSpan = document.createElement('span');
+      hSpan.className = 'text-[10px] text-[#E1DFE2] ml-1';
+      hSpan.textContent = '(Host)';
+      miniName.appendChild(hSpan);
+    }
+  }
+
+  if (miniAvatar) {
+    miniAvatar.textContent = (targetName || '?')[0].toUpperCase();
+  }
+
+  const hasLiveVideo = targetStream && targetStream.getVideoTracks().some(t => t.readyState === 'live' && t.enabled);
+  if (hasLiveVideo) {
+    if (miniVideo.srcObject !== targetStream) {
+      miniVideo.srcObject = targetStream;
+    }
+    miniVideo.classList.remove('hidden');
+    miniPlaceholder.classList.add('hidden');
+    miniVideo.play().catch(() => {});
+  } else {
+    miniVideo.srcObject = null;
+    miniVideo.classList.add('hidden');
+    miniPlaceholder.classList.remove('hidden');
   }
 }
 
@@ -860,14 +942,9 @@ function _vcMakeAvatar(name, sub) {
   av.textContent = (name || '?')[0].toUpperCase();
   wrap.appendChild(av);
 
-  const n = document.createElement('div');
-  n.style.fontWeight = '600';
-  n.textContent = name || 'Unknown';
-  wrap.appendChild(n);
-
   if (sub) {
-    const s = document.createElement('div');
-    s.style.cssText = 'font-size:0.75rem;opacity:0.75;margin-top:2px;';
+    const s = document.createElement('span');
+    s.className = 'text-xs font-medium text-[#587D90]';
     s.textContent = sub;
     wrap.appendChild(s);
   }
@@ -901,40 +978,52 @@ function _setVCStatus(text) {
 }
 
 function _updateCamBtnState(inCall, camOff) {
-  [document.getElementById('tb-btn-cam'), document.getElementById('vc-btn-cam')].forEach(tbCam => {
-    if (!tbCam) return;
+  const tbCam = document.getElementById('tb-btn-cam');
+  if (tbCam) {
     if (!inCall) {
       tbCam.classList.remove('active-tool', 'muted');
       tbCam.style.color = 'var(--fl-text-hi, #333)';
       tbCam.title = 'Start Video Call';
-      if (tbCam.id === 'vc-btn-cam') tbCam.innerHTML = '<span class="material-symbols-outlined text-sm">videocam</span><span>Start Video</span>';
     } else if (camOff) {
       tbCam.classList.add('muted');
       tbCam.style.color = '#dc3545';
       tbCam.title = 'Turn Camera On';
-      if (tbCam.id === 'vc-btn-cam') tbCam.innerHTML = '<span class="material-symbols-outlined text-sm">videocam</span><span>Camera Off</span>';
     } else {
       tbCam.classList.remove('muted');
       tbCam.classList.add('active-tool');
       tbCam.style.color = '#2563eb';
       tbCam.title = 'Turn Camera Off';
-      if (tbCam.id === 'vc-btn-cam') tbCam.innerHTML = '<span class="material-symbols-outlined text-sm">videocam_off</span><span>Camera On</span>';
     }
-  });
+  }
+  const vcCam = document.getElementById('vc-btn-cam');
+  if (vcCam) {
+    if (!inCall) {
+      vcCam.title = 'Start Video Call';
+      vcCam.innerHTML = '<span class="material-symbols-outlined text-base text-[#0247AE]">videocam</span><span>Camera On</span>';
+    } else if (camOff) {
+      vcCam.title = 'Turn Camera On';
+      vcCam.innerHTML = '<span class="material-symbols-outlined text-base text-[#BA1A1A]">videocam_off</span><span>Camera Off</span>';
+    } else {
+      vcCam.title = 'Turn Camera Off';
+      vcCam.innerHTML = '<span class="material-symbols-outlined text-base text-[#0247AE]">videocam</span><span>Camera On</span>';
+    }
+  }
 }
 
 function _updateMicBtnState(muted) {
-  [document.getElementById('tb-btn-mic'), document.getElementById('vc-btn-mic')].forEach(tbMic => {
-    if (!tbMic) return;
+  const tbMic = document.getElementById('tb-btn-mic');
+  if (tbMic) {
     tbMic.classList.toggle('muted', muted);
     tbMic.style.color = muted ? '#dc3545' : 'var(--fl-text-hi, #333)';
     tbMic.title = muted ? 'Unmute Microphone' : 'Mute Microphone';
-    if (tbMic.id === 'vc-btn-mic') {
-      tbMic.innerHTML = muted
-        ? '<span class="material-symbols-outlined text-sm">mic_off</span><span>Mic Off</span>'
-        : '<span class="material-symbols-outlined text-sm">mic</span><span>Mic On</span>';
-    }
-  });
+  }
+  const vcMic = document.getElementById('vc-btn-mic');
+  if (vcMic) {
+    vcMic.title = muted ? 'Unmute Microphone' : 'Mute Microphone';
+    vcMic.innerHTML = muted
+      ? '<span class="material-symbols-outlined text-base text-[#BA1A1A]">mic_off</span><span>Mic Off</span>'
+      : '<span class="material-symbols-outlined text-base text-[#0247AE]">mic</span><span>Mic On</span>';
+  }
 }
 
 function _vcSafeId(id) {
@@ -951,3 +1040,4 @@ window.toggleVideoMic     = toggleVideoMic;
 window.toggleVideoCamera  = toggleVideoCamera;
 window.pinParticipant     = pinParticipant;
 window.cleanupVideoCall   = cleanupVideoCall;
+window._updateMinimizedVideoPreview = _updateMinimizedVideoPreview;

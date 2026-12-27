@@ -981,7 +981,10 @@ function setMediaOverlayMode(overlayId, mode) {
       ? '<span class="material-symbols-outlined text-sm">fullscreen_exit</span><span>Restore</span>'
       : '<span class="material-symbols-outlined text-sm">fullscreen</span><span>Expand</span>';
   }
-  var minimizeButton = overlay.querySelector('[data-media-minimize]');
+  if (overlayId === 'video-call-overlay' && mode === 'minimized' && typeof window._updateMinimizedVideoPreview === 'function') {
+    window._updateMinimizedVideoPreview();
+  }
+  var minimizeButton = overlayId === 'video-call-overlay' ? null : overlay.querySelector('[data-media-minimize]');
   if (minimizeButton) {
     var isMinimized = mode === 'minimized';
     minimizeButton.innerHTML = isMinimized
