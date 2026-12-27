@@ -50,8 +50,8 @@ function getFirebaseAuthErrorMessage(err) {
   if (code.includes('api-key') || msg.includes('api-key') || code.includes('invalid-api-key')) {
     return 'Firebase Web API key is not valid or could not be loaded from backend. Please verify your backend server is running.';
   }
-  if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) {
-    return 'Incorrect email or password. Please try again.';
+  if (code.includes('invalid-login-credentials') || code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) {
+    return 'Incorrect email or password. Please check your password (or browser autofill) or click "Forgot?" to reset it.';
   }
   if (code.includes('invalid-email')) {
     return 'Please enter a valid email address.';
@@ -139,13 +139,13 @@ async function handleLogin() {
       console.warn('[Login] Firebase Client SDK authentication failed:', clientAuthErr.code || clientAuthErr.message);
       const friendlyMsg = getFirebaseAuthErrorMessage(clientAuthErr);
       showTempError(alertEl, friendlyMsg, 6000);
-      if (btn) { btn.disabled = false; btn.textContent = 'Sign In'; }
+      if (btn) { btn.disabled = false; btn.textContent = originalBtnText; }
       return; // Strict halt: never fall back to unauthenticated backend call
     }
 
     if (!idToken) {
       showTempError(alertEl, 'Failed to obtain authentication token. Please try again.', 6000);
-      if (btn) { btn.disabled = false; btn.textContent = 'Sign In'; }
+      if (btn) { btn.disabled = false; btn.textContent = originalBtnText; }
       return;
     }
 
