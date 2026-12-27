@@ -1304,6 +1304,70 @@
         <!-- ═════════════════════════════════════════════════════════════ -->
         <div id="ws-state-room-hub" style="display:none;" class="flex-1 overflow-y-auto p-6"></div>
 
+        <!-- Video Call Overlay (#video-call-overlay) — Stitch Centre-Screen & Minimized Floating UI -->
+        <div id="video-call-overlay" class="media-overlay vc-stitch-overlay hidden" data-media-window>
+          <!-- Centre-Screen Video Call Card -->
+          <div class="vc-center-card pointer-events-auto w-[92%] max-w-4xl bg-[#FFFFFF] border border-[#E1DFE2] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+            <!-- Overlay Header -->
+            <div class="media-window-header px-5 py-3 bg-[#FFFFFF] border-b border-[#E1DFE2] flex items-center justify-between" data-drag-handle>
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="w-2.5 h-2.5 rounded-full bg-[#0247AE] shrink-0"></span>
+                <h2 id="vc-suite-title" class="text-sm font-semibold text-[#2C2C2C] truncate">Live Video Call</h2>
+                <span id="vc-status" class="text-xs text-[#587D90] bg-[#F8F9FA] border border-[#E1DFE2] px-2 py-0.5 rounded-full shrink-0">1 Participant</span>
+              </div>
+              <button type="button" data-media-minimize onclick="minimizeMediaOverlay('video-call-overlay')" aria-label="Minimize video call" title="Minimize video call" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#587D90] hover:text-[#2C2C2C] bg-[#F8F9FA] hover:bg-[#E1DFE2]/40 border border-[#E1DFE2] rounded-lg transition-colors cursor-pointer shrink-0">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path d="M20 12H4" stroke-linecap="round" stroke-linejoin="round"></path>
+                </svg>
+                <span>Minimize</span>
+              </button>
+            </div>
+            <!-- Responsive 16:9 Landscape Participant Video Grid -->
+            <div id="vc-grid" class="vc-grid p-4 bg-[#F8F9FA] grid grid-cols-1 sm:grid-cols-2 gap-3.5 overflow-y-auto"></div>
+            <!-- Minimal Bottom Controls Inside Overlay -->
+            <div class="px-5 py-3 bg-[#FFFFFF] border-t border-[#E1DFE2] flex items-center justify-center gap-3">
+              <button type="button" id="vc-btn-mic" onclick="toggleMic()" title="Unmute microphone" class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-[#F8F9FA] text-[#2C2C2C] border border-[#E1DFE2] hover:bg-[#E1DFE2]/40 transition-colors cursor-pointer">
+                <span class="material-symbols-outlined text-base text-[#0247AE]">mic_off</span>
+                <span>Mic Off</span>
+              </button>
+              <button type="button" id="vc-btn-cam" onclick="toggleCam()" title="Turn camera off" class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-[#F8F9FA] text-[#2C2C2C] border border-[#E1DFE2] hover:bg-[#E1DFE2]/40 transition-colors cursor-pointer">
+                <span class="material-symbols-outlined text-base text-[#0247AE]">videocam</span>
+                <span>Camera On</span>
+              </button>
+              <button type="button" id="vc-leave-call" onclick="leaveVideoCall()" title="End video call" class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-[#2C2C2C] text-[#FFFFFF] hover:opacity-90 transition-opacity cursor-pointer border-none">
+                <span class="material-symbols-outlined text-base">call_end</span>
+                <span>End Call</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Minimized Floating Video Call Window (Bottom-Right of Workspace) -->
+          <aside id="vc-minimized-card" aria-label="Minimized video call" class="vc-minimized-card w-72 bg-[#FFFFFF] border border-[#E1DFE2] rounded-xl shadow-lg overflow-hidden">
+            <div class="relative aspect-video w-full bg-[#1e293b] overflow-hidden">
+              <video id="vc-mini-video" autoplay muted playsinline class="w-full h-full object-cover block hidden"></video>
+              <div id="vc-mini-placeholder" class="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#23323d] to-[#344956] text-white/80">
+                <div id="vc-mini-avatar" class="w-14 h-14 rounded-full bg-white/15 border border-white/25 flex items-center justify-center text-xl font-bold text-white">?</div>
+              </div>
+              <!-- Top-left Live Indicator -->
+              <div class="absolute top-2 left-2 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#FFFFFF]/90 border border-[#E1DFE2] text-[10px] font-semibold text-[#2C2C2C]">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                <span>LIVE</span>
+              </div>
+              <!-- Top-right Expand Control -->
+              <button type="button" id="vc-mini-expand-btn" onclick="minimizeMediaOverlay('video-call-overlay')" aria-label="Restore full-size video call" title="Restore full-size video call" class="absolute top-2 right-2 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#FFFFFF]/95 hover:bg-[#FFFFFF] text-[#0247AE] border border-[#E1DFE2] text-[11px] font-semibold shadow-sm transition-colors cursor-pointer">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" stroke-linecap="round" stroke-linejoin="round"></path>
+                </svg>
+                <span>Expand</span>
+              </button>
+              <!-- Bottom-left Participant Name Overlay -->
+              <div id="vc-mini-name-pill" class="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-[#2C2C2C]/80 text-[#FFFFFF] text-xs font-medium flex items-center gap-1.5 max-w-[calc(100%-1rem)] truncate">
+                <span id="vc-mini-name">You</span>
+              </div>
+            </div>
+          </aside>
+        </div>
+
         <!-- 3. BOTTOM WORKSPACE TASKBAR DOCK (#taskbar) -->
         <footer id="taskbar" class="h-14 bg-white border-t border-[#E1DFE2] px-2 sm:px-4 flex items-center justify-between gap-2 overflow-x-auto z-30 shrink-0 select-none shadow-[0_-2px_8px_rgba(45,67,88,0.04)]">
           <!-- Left: Call & Media Controls -->
@@ -1369,17 +1433,37 @@
           </button>
         </div>
 
+        <!-- Active Voice Call Panel (Stitch Green Card below SUITE MEMBERS header) -->
+        <div id="active-voice-call-bar" style="display:none;" class="mx-3 mt-3 rounded-xl bg-[#16A34A] text-[#FFFFFF] p-3.5 shadow-sm">
+          <div class="flex items-center justify-between mb-2">
+            <div class="flex items-center space-x-2">
+              <span class="relative flex h-2.5 w-2.5">
+                <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#FFFFFF] opacity-75"></span>
+                <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#FFFFFF]"></span>
+              </span>
+              <span class="text-xs font-bold tracking-wide uppercase">Voice Call Active</span>
+            </div>
+            <svg class="w-4 h-4 text-[#FFFFFF]/90" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" stroke-linecap="round" stroke-linejoin="round"></path>
+            </svg>
+          </div>
+          <p class="text-xs text-[#FFFFFF]/90 mb-3 truncate">
+            In call: <span id="voice-bar-participants" class="font-semibold text-[#FFFFFF]">You</span>
+          </p>
+          <div class="flex items-center space-x-2">
+            <button type="button" id="voice-bar-mute-btn" onclick="toggleMic()" class="flex-1 inline-flex items-center justify-center px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#FFFFFF]/20 hover:bg-[#FFFFFF]/30 text-[#FFFFFF] transition-colors cursor-pointer">
+              <span class="material-symbols-outlined text-sm mr-1.5">mic_off</span>
+              <span id="voice-bar-mute-label">Unmute</span>
+            </button>
+            <button type="button" id="voice-bar-end-btn" onclick="endVoiceCall()" class="flex-1 inline-flex items-center justify-center px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#FFFFFF] text-[#16A34A] hover:bg-[#F8F9FA] transition-colors cursor-pointer">
+              <span class="material-symbols-outlined text-sm mr-1.5">call_end</span>
+              <span>End Call</span>
+            </button>
+          </div>
+        </div>
+
         <!-- Members Dynamic List -->
         <div id="sidebar-members-list" class="flex-1 overflow-y-auto p-3 space-y-2"></div>
-
-        <!-- Active Voice Bar -->
-        <div id="active-voice-call-bar" style="display:none;" class="p-2.5 bg-[#EBF8EE] border-t border-[#A7F3D0] flex items-center justify-between text-xs text-[#166534]">
-          <div class="flex items-center gap-1.5 font-semibold">
-            <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-            <span>Voice Active</span>
-          </div>
-          <span id="voice-bar-mic-status" class="text-[10px] font-mono">Live</span>
-        </div>
 
         <div class="p-3 border-t border-[#E1DFE2] bg-[#F6F3F2]">
           <button type="button" id="btn-sidebar-invite" onclick="showInviteModal()" class="btn-primary-stitch w-full py-1.5 text-xs rounded font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5">
@@ -1829,35 +1913,6 @@
         </div>
       </div>
     </div>
-  </div>
-
-  <!-- Video Call Overlay (#video-call-overlay) -->
-  <div id="video-call-overlay" class="media-overlay hidden" data-media-window style="flex-direction:column;position:fixed;top:0;left:0;right:0;bottom:0;z-index:2000;background:rgba(15,23,42,0.96);display:flex;">
-    <div class="media-window-header" data-drag-handle style="display:flex;align-items:center;justify-content:space-between;padding:0.9rem 1.5rem;background:rgba(0,0,0,0.3);border-bottom:1px solid rgba(255,255,255,0.1);flex-shrink:0;">
-      <div style="display:flex;align-items:center;gap:0.75rem;">
-        <span class="material-symbols-outlined text-white text-xl">videocam</span>
-        <span style="font-weight:700;color:#fff;font-size:0.95rem;">Video Call</span>
-        <span id="vc-status" style="color:#38bdf8;font-size:0.8rem;font-weight:600;">In call</span>
-      </div>
-      <div style="display:flex;align-items:center;gap:0.6rem;">
-        <button type="button" id="vc-btn-mic" class="btn-secondary-stitch text-xs py-1.5 px-3 rounded-full bg-white/10 hover:bg-white/20 text-white border-white/20 cursor-pointer inline-flex items-center gap-1" onclick="toggleMic()" title="Mute microphone">
-          <span class="material-symbols-outlined text-sm">mic</span><span>Mic On</span>
-        </button>
-        <button type="button" id="vc-btn-cam" class="btn-secondary-stitch text-xs py-1.5 px-3 rounded-full bg-white/10 hover:bg-white/20 text-white border-white/20 cursor-pointer inline-flex items-center gap-1" onclick="toggleCam()" title="Turn camera off">
-          <span class="material-symbols-outlined text-sm">videocam</span><span>Camera On</span>
-        </button>
-        <button type="button" id="vc-leave-call" class="btn-primary-stitch text-xs py-1.5 px-3 rounded-full bg-[#BA1A1A] hover:bg-rose-700 text-white border-none cursor-pointer inline-flex items-center gap-1" onclick="leaveVideoCall()" title="Leave video call">
-          <span class="material-symbols-outlined text-sm">call_end</span><span>Leave Call</span>
-        </button>
-        <button type="button" data-media-expand class="btn-secondary-stitch text-xs py-1.5 px-3 rounded-full bg-white/10 hover:bg-white/20 text-white border-white/20 cursor-pointer inline-flex items-center gap-1" onclick="toggleMediaOverlaySize('video-call-overlay')" title="Expand video call">
-          <span class="material-symbols-outlined text-sm">fullscreen</span><span>Expand</span>
-        </button>
-        <button type="button" data-media-minimize class="btn-secondary-stitch text-xs py-1.5 px-3 rounded-full bg-white/10 hover:bg-white/20 text-white border-white/20 cursor-pointer inline-flex items-center gap-1" onclick="minimizeMediaOverlay('video-call-overlay')" title="Minimize video call">
-          <span class="material-symbols-outlined text-sm">close_fullscreen</span><span>Minimize</span>
-        </button>
-      </div>
-    </div>
-    <div id="vc-grid" class="vc-grid" style="flex:1; padding:2rem 2rem 6rem; overflow-y:auto;"></div>
   </div>
 
   <!-- Screen Share Overlay (#screen-share-overlay) -->
