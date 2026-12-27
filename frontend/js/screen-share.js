@@ -909,18 +909,23 @@ function _clampMediaOverlayToViewport(overlay) {
   var rect = overlay.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
 
+  var isAbsolute = window.getComputedStyle(overlay).position === 'absolute' && overlay.offsetParent;
+  var boundsW = isAbsolute ? overlay.offsetParent.clientWidth : window.innerWidth;
+  var boundsH = isAbsolute ? overlay.offsetParent.clientHeight : window.innerHeight;
   var marginX = 8;
-  var minTop = Math.min(58, Math.max(8, window.innerHeight - rect.height - 8));
-  var maxLeft = Math.max(marginX, window.innerWidth - rect.width - marginX);
-  var maxTop = Math.max(minTop, window.innerHeight - rect.height - 12);
+  var minTop = isAbsolute ? 8 : Math.min(58, Math.max(8, boundsH - rect.height - 8));
+  var maxLeft = Math.max(marginX, boundsW - rect.width - marginX);
+  var maxTop = Math.max(minTop, boundsH - rect.height - (isAbsolute ? 64 : 12));
 
   if (overlay.style.getPropertyValue('--media-left') && overlay.style.getPropertyValue('--media-left') !== 'auto') {
-    var curLeft = parseFloat(overlay.style.getPropertyValue('--media-left')) || rect.left;
+    var curLeft = parseFloat(overlay.style.getPropertyValue('--media-left'));
+    if (isNaN(curLeft)) curLeft = rect.left;
     var clampedLeft = Math.max(marginX, Math.min(maxLeft, curLeft));
     overlay.style.setProperty('--media-left', clampedLeft + 'px');
   }
   if (overlay.style.getPropertyValue('--media-top')) {
-    var curTop = parseFloat(overlay.style.getPropertyValue('--media-top')) || rect.top;
+    var curTop = parseFloat(overlay.style.getPropertyValue('--media-top'));
+    if (isNaN(curTop)) curTop = rect.top;
     var clampedTop = Math.max(minTop, Math.min(maxTop, curTop));
     overlay.style.setProperty('--media-top', clampedTop + 'px');
   }
@@ -995,6 +1000,15 @@ function setMediaOverlayMode(overlayId, mode) {
 
   if (mode === 'floating' || mode === 'minimized') {
     requestAnimationFrame(function() {
+      if (overlayId === 'video-call-overlay' && mode === 'floating' && !overlay.dataset.vcPositioned && overlay.offsetParent) {
+        var pw = overlay.offsetParent.clientWidth;
+        var ph = overlay.offsetParent.clientHeight;
+        var initLeft = Math.max(8, Math.round((pw - overlay.offsetWidth) / 2));
+        var initTop = Math.max(8, Math.round((ph - 56 - overlay.offsetHeight) / 2));
+        overlay.style.setProperty('--media-left', initLeft + 'px');
+        overlay.style.setProperty('--media-top', initTop + 'px');
+        overlay.dataset.vcPositioned = '1';
+      }
       _clampMediaOverlayToViewport(overlay);
     });
   }
@@ -1035,25 +1049,27 @@ function _initDraggableMediaWindows() {
       if (event.target.closest('button') ||
           (!overlay.classList.contains('media-floating') && !overlay.classList.contains('media-minimized'))) return;
       var rect = overlay.getBoundingClientRect();
+      var isAbsolute = window.getComputedStyle(overlay).position === 'absolute' && overlay.offsetParent;
+      var parentRect = isAbsolute ? overlay.offsetParent.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
       var startX = event.clientX;
       var startY = event.clientY;
       var offsetX = event.clientX - rect.left;
       var offsetY = event.clientY - rect.top;
       var moved = false;
       overlay.classList.add('media-dragging');
-      overlay.style.setProperty('--media-left', rect.left + 'px');
-      overlay.style.setProperty('--media-top', rect.top + 'px');
+      overlay.style.setProperty('--media-left', (rect.left - parentRect.left) + 'px');
+      overlay.style.setProperty('--media-top', (rect.top - parentRect.top) + 'px');
       overlay.style.setProperty('--media-right', 'auto');
       try { handle.setPointerCapture(event.pointerId); } catch (_) {}
       function move(moveEvent) {
         if (Math.abs(moveEvent.clientX - startX) > 4 || Math.abs(moveEvent.clientY - startY) > 4) {
           moved = true;
         }
-        var maxLeft = Math.max(8, window.innerWidth - overlay.offsetWidth - 8);
-        var minTop = Math.min(58, Math.max(8, window.innerHeight - overlay.offsetHeight - 8));
-        var maxTop = Math.max(minTop, window.innerHeight - overlay.offsetHeight - 12);
-        overlay.style.setProperty('--media-left', Math.max(8, Math.min(maxLeft, moveEvent.clientX - offsetX)) + 'px');
-        overlay.style.setProperty('--media-top', Math.max(minTop, Math.min(maxTop, moveEvent.clientY - offsetY)) + 'px');
+        var maxLeft = Math.max(8, parentRect.width - overlay.offsetWidth - 8);
+        var minTop = isAbsolute ? 8 : Math.min(58, Math.max(8, parentRect.height - overlay.offsetHeight - 8));
+        var maxTop = Math.max(minTop, parentRect.height - overlay.offsetHeight - (isAbsolute ? 64 : 12));
+        overlay.style.setProperty('--media-left', Math.max(8, Math.min(maxLeft, moveEvent.clientX - parentRect.left - offsetX)) + 'px');
+        overlay.style.setProperty('--media-top', Math.max(minTop, Math.min(maxTop, moveEvent.clientY - parentRect.top - offsetY)) + 'px');
       }
       function end() {
         overlay.classList.remove('media-dragging');

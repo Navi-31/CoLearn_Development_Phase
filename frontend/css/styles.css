@@ -678,12 +678,14 @@ body {
 }
 
 .vc-grid {
+  flex: 1;
+  min-height: 0;
   display: grid;
   gap: 0.875rem;
   padding: 1rem;
   background: #F8F9FA;
-  max-height: 62vh;
   overflow-y: auto;
+  align-content: start;
 }
 .vc-grid[data-count="1"] { grid-template-columns: 1fr; max-width: 560px; margin: 0 auto; width: 100%; }
 .vc-grid[data-count="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -700,7 +702,29 @@ body {
 
 /* Stitch Centre-Screen & Minimized Video Call Overlay */
 #video-call-overlay.vc-stitch-overlay,
-#video-call-overlay.vc-stitch-overlay.media-floating,
+#video-call-overlay.vc-stitch-overlay.media-floating {
+  position: absolute !important;
+  inset: auto !important;
+  top: var(--media-top, 24px) !important;
+  left: var(--media-left, 24px) !important;
+  right: auto !important;
+  bottom: auto !important;
+  width: min(860px, calc(100% - 32px));
+  height: min(600px, calc(100% - 88px));
+  min-width: 340px;
+  min-height: 280px;
+  max-width: calc(100% - 16px);
+  max-height: calc(100% - 64px);
+  z-index: 30;
+  background: transparent !important;
+  border: none !important;
+  border-radius: 1rem !important;
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25) !important;
+  resize: both !important;
+  overflow: hidden !important;
+  padding: 0 !important;
+  pointer-events: auto;
+}
 #video-call-overlay.vc-stitch-overlay.media-expanded {
   position: absolute !important;
   inset: 0 !important;
@@ -712,20 +736,8 @@ body {
   height: auto !important;
   max-width: none !important;
   max-height: none !important;
-  min-width: 0 !important;
-  min-height: 0 !important;
-  z-index: 30;
-  background: transparent !important;
-  border: none !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
   resize: none !important;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 1rem;
-  pointer-events: none;
-  overflow: visible !important;
+  padding: 0.75rem !important;
 }
 #video-call-overlay.vc-stitch-overlay .vc-minimized-card {
   display: none;

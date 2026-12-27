@@ -1307,7 +1307,7 @@
         <!-- Video Call Overlay (#video-call-overlay) — Stitch Centre-Screen & Minimized Floating UI -->
         <div id="video-call-overlay" class="media-overlay vc-stitch-overlay hidden" data-media-window>
           <!-- Centre-Screen Video Call Card -->
-          <div class="vc-center-card pointer-events-auto w-[92%] max-w-4xl bg-[#FFFFFF] border border-[#E1DFE2] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+          <div class="vc-center-card w-full h-full bg-[#FFFFFF] border border-[#E1DFE2] rounded-2xl flex flex-col overflow-hidden">
             <!-- Overlay Header -->
             <div class="media-window-header px-5 py-3 bg-[#FFFFFF] border-b border-[#E1DFE2] flex items-center justify-between" data-drag-handle>
               <div class="flex items-center gap-2.5 min-w-0">
@@ -1372,9 +1372,9 @@
         <footer id="taskbar" class="h-14 bg-white border-t border-[#E1DFE2] px-2 sm:px-4 flex items-center justify-between gap-2 overflow-x-auto z-30 shrink-0 select-none shadow-[0_-2px_8px_rgba(45,67,88,0.04)]">
           <!-- Left: Call & Media Controls -->
           <div class="flex items-center space-x-1 sm:space-x-2">
-            <button type="button" id="tb-btn-mic" onclick="toggleMic()" class="taskbar-tool-btn" title="Toggle Microphone">
-              <span class="material-symbols-outlined text-lg">mic</span>
-              <span class="text-[9px] font-semibold">Mic</span>
+            <button type="button" id="tb-btn-mic" onclick="toggleMic()" class="taskbar-tool-btn" title="Start or toggle Audio Call">
+              <span class="material-symbols-outlined text-lg">call</span>
+              <span class="text-[9px] font-semibold">Audio Call</span>
             </button>
             <button type="button" id="tb-btn-cam" onclick="toggleCam()" class="taskbar-tool-btn" title="Start or join the suite video call">
               <span class="material-symbols-outlined text-lg">videocam</span>
