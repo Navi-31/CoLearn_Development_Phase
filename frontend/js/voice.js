@@ -696,8 +696,17 @@ function _showVoiceStatus(state) {
     callMic.classList.toggle('muted', !isOn);
     callMic.title = isOn ? 'Mute microphone' : 'Unmute microphone';
     callMic.innerHTML = isOn
-      ? '<span class="material-symbols-outlined text-sm">mic</span><span>Mic On</span>'
-      : '<span class="material-symbols-outlined text-sm">mic_off</span><span>Mic Off</span>';
+      ? '<span class="material-symbols-outlined text-base text-[#0247AE]">mic</span><span>Mic On</span>'
+      : '<span class="material-symbols-outlined text-base text-[#BA1A1A]">mic_off</span><span>Mic Off</span>';
+  }
+
+  const voiceBarMuteBtn = document.getElementById('voice-bar-mute-btn');
+  if (voiceBarMuteBtn) {
+    const isOn = state === 'active';
+    voiceBarMuteBtn.innerHTML = isOn
+      ? '<span class="material-symbols-outlined text-sm mr-1.5">mic</span><span id="voice-bar-mute-label">Mute</span>'
+      : '<span class="material-symbols-outlined text-sm mr-1.5">mic_off</span><span id="voice-bar-mute-label">Unmute</span>';
+    voiceBarMuteBtn.classList.toggle('bg-[#FFFFFF]/35', !isOn);
   }
 
   if (btn) {

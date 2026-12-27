@@ -545,10 +545,25 @@ function getSseListenerInfo() {
       }
     }
 
+    // Determine active call participants for 'In Call' badge
+    const inCallUids = new Set();
+    const voiceActive = (typeof _voiceActive !== 'undefined' && _voiceActive) || !!window._voiceActive;
+    const videoActive = typeof _vcInCall !== 'undefined' && _vcInCall;
+    if (voiceActive || videoActive) {
+      if (currentUid) inCallUids.add(currentUid);
+      if (typeof _audioElements !== 'undefined' && _audioElements) {
+        Object.keys(_audioElements).forEach(uid => inCallUids.add(uid));
+      }
+      if (typeof _vcParticipants !== 'undefined' && _vcParticipants) {
+        Object.keys(_vcParticipants).forEach(uid => inCallUids.add(uid));
+      }
+    }
+
     // Compute lightweight render signature to avoid redundant DOM rebuilds
     const memberSig = displayMembers.map((m) => {
       const online = !!(presenceMap[m.uid] && presenceMap[m.uid].online) || (isSelfInActiveSuite && m.uid === currentUid);
-      return `${m.uid || ''}:${m.name || ''}:${m.isHost ? 1 : 0}:${m.isAdmin ? 1 : 0}:${online ? 1 : 0}`;
+      const inCall = inCallUids.has(m.uid);
+      return `${m.uid || ''}:${m.name || ''}:${m.isHost ? 1 : 0}:${m.isAdmin ? 1 : 0}:${online ? 1 : 0}:${inCall ? 1 : 0}`;
     }).join('|');
 
     // Update sidebar members list
@@ -604,12 +619,19 @@ function getSseListenerInfo() {
         }
 
         const roleString = m.isHost ? 'HOST' : (m.isAdmin ? 'ADMIN' : 'MEMBER');
+        const isInCall = inCallUids.has(m.uid);
+        const inCallBadge = isInCall
+          ? `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#EBF8EE] text-[#16A34A] border border-[#A7F3D0] shrink-0"><span class="material-symbols-outlined text-[11px] mr-0.5">mic</span>In Call</span>`
+          : '';
 
         return `
           <div class="member-card" data-uid="${escapeHtml(m.uid || '')}" data-name="${escapeHtml(m.name || '')}" data-online="${isOnline ? '1' : '0'}" data-host="${m.isHost ? '1' : '0'}" data-admin="${m.isAdmin ? '1' : '0'}" data-role="${roleString}" style="display:flex;align-items:center;gap:0.75rem;padding:0.6rem 0.75rem;border-radius:8px;border:1px solid transparent;background:transparent;cursor:context-menu;transition:background 0.15s ease;" onmouseenter="this.style.background='#F8F9FA'" onmouseleave="this.style.background='transparent'">
             <div class="member-avatar" style="${colorStyle};width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:0.85rem;flex-shrink:0;">${initial}</div>
             <div style="min-width:0;flex:1;">
-              <div class="member-name" style="font-weight:600;font-size:0.85rem;color:#2C2C2C;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(m.name || 'Unknown')}</div>
+              <div class="flex items-center justify-between gap-1.5">
+                <div class="member-name" style="font-weight:600;font-size:0.85rem;color:#2C2C2C;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(m.name || 'Unknown')}</div>
+                ${inCallBadge}
+              </div>
               <div style="font-size:0.72rem;color:#587D90;display:flex;align-items:center;margin-top:2px;">${badges}</div>
             </div>
           </div>`;

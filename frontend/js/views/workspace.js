@@ -1458,12 +1458,28 @@ setInterval(function() {
   var voiceBar = document.getElementById('active-voice-call-bar');
   if (voiceBar) {
     if (isVoiceActive) {
-      voiceBar.style.display = 'flex';
-      var voiceMicStatus = document.getElementById('voice-bar-mic-status');
-      if (voiceMicStatus) {
-        var isMuted = (typeof _voiceMuted !== 'undefined') ? _voiceMuted : (window._voiceMuted !== false);
-        voiceMicStatus.textContent = !isMuted ? 'Mic ON (Speaking)' : 'Mic OFF (Muted)';
-        voiceMicStatus.style.color = !isMuted ? '#16a34a' : '#3b82f6';
+      voiceBar.style.display = 'block';
+      var isMuted = (typeof _voiceMuted !== 'undefined') ? _voiceMuted : (window._voiceMuted !== false);
+      var muteBtn = document.getElementById('voice-bar-mute-btn');
+      if (muteBtn) {
+        muteBtn.innerHTML = isMuted
+          ? '<span class="material-symbols-outlined text-sm mr-1.5">mic_off</span><span id="voice-bar-mute-label">Unmute</span>'
+          : '<span class="material-symbols-outlined text-sm mr-1.5">mic</span><span id="voice-bar-mute-label">Mute</span>';
+        muteBtn.classList.toggle('bg-[#FFFFFF]/35', isMuted);
+      }
+      var partEl = document.getElementById('voice-bar-participants');
+      if (partEl) {
+        var names = [];
+        if (window.AppState && window.AppState.currentUser && window.AppState.currentUser.name) {
+          names.push(window.AppState.currentUser.name);
+        }
+        if (typeof _audioElements !== 'undefined' && _audioElements) {
+          Object.keys(_audioElements).forEach(function(pid) {
+            var pname = (typeof _resolveVoicePeerName === 'function') ? _resolveVoicePeerName(pid) : 'Member';
+            if (pname && names.indexOf(pname) === -1) names.push(pname);
+          });
+        }
+        partEl.textContent = names.length ? names.join(', ') : 'You';
       }
     } else {
       voiceBar.style.display = 'none';
