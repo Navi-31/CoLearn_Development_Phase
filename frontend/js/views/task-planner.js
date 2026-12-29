@@ -56,6 +56,8 @@ async function initTaskPlannerView() {
     hostUid: (_tpData && _tpData.project) ? _tpData.project.leaderUid : u.uid,
     memberUids: (_tpData && _tpData.project) ? _tpData.project.memberUids : [u.uid],
     members: (_tpData && _tpData.members) ? _tpData.members : [],
+    inviteCode: (_tpData && _tpData.project) ? _tpData.project.inviteCode : '',
+    isTaskPlanner: true,
   };
   AppState.currentSuite = projectSuiteShim;
 
@@ -222,6 +224,13 @@ function _renderAllTaskPlannerUI() {
     if (stillExists) _renderTaskDetailDrawer(stillExists);
     else closeTaskDetailDrawer();
   }
+  if (AppState.currentSuite && AppState.currentSuite.isTaskPlanner && _tpData.project) {
+    AppState.currentSuite.inviteCode = _tpData.project.inviteCode || AppState.currentSuite.inviteCode;
+    AppState.currentSuite.ownerUid = _tpData.project.leaderUid;
+    AppState.currentSuite.hostUid = _tpData.project.leaderUid;
+    AppState.currentSuite.memberUids = _tpData.project.memberUids || [];
+    AppState.currentSuite.members = _tpData.members || [];
+  }
 }
 
 function _renderTopBarAndBanners() {
@@ -331,10 +340,6 @@ function _renderRightSidebar() {
         </div>`;
     }).join('');
   }
-
-  // Invite Code display
-  const codeEl = document.getElementById('tp-invite-code-badge');
-  if (codeEl) codeEl.textContent = p.inviteCode || '-----';
 }
 
 /* ── Tab 1: Dashboard ─────────────────────────────────────────── */
