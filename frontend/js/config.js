@@ -59,6 +59,7 @@
     hostname.endsWith('.tunnel.to') ||
     hostname.endsWith('.ngrok.io') ||
     hostname.endsWith('.ngrok-free.app') ||
+    hostname.endsWith('.ngrok-free.dev') ||
     hostname.endsWith('.loca.lt') ||
     hostname.endsWith('.trycloudflare.com')
   );

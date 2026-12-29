@@ -243,6 +243,7 @@ function isOriginAllowed(origin) {
       hostname.endsWith('.trycloudflare.com') ||
       hostname.endsWith('.ngrok.io') ||
       hostname.endsWith('.ngrok-free.app') ||
+      hostname.endsWith('.ngrok-free.dev') ||
       hostname.endsWith('.loca.lt') ||
       /^192\.168\./.test(hostname) ||
       /^10\./.test(hostname) ||
@@ -278,6 +279,7 @@ const corsOptions = {
     'Origin',
     'X-FS-UID',
     'X-Suite-ID',
+    'ngrok-skip-browser-warning',
   ],
   exposedHeaders: ['Content-Length', 'X-Request-Id'],
   credentials: true,

@@ -99,6 +99,7 @@ async function apiFetch(path, options = {}) {
   const defaults = {
     headers: {
       'Content-Type': 'application/json',
+      ...(base.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
       ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
       ...(uid ? { 'X-FS-UID': uid } : {}),
     },
