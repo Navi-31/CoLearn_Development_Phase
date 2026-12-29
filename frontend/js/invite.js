@@ -27,11 +27,34 @@ async function showInviteModal() {
   const suite = AppState.currentSuite;
   const user  = AppState.currentUser;
 
-  // Reset cached code if user switched to a different suite
+  // Reset cached code if user switched to a different suite/project
   if (suite && suite.id && _currentInviteSuiteId && _currentInviteSuiteId !== suite.id) {
     _currentInviteCode = '';
     _currentInviteSuiteId = '';
     if (typeof window !== 'undefined') window._currentInviteCode = '';
+  }
+
+  // Task Planner project: display its existing persistent 5-digit invite code without generating a new one
+  if (suite && suite.isTaskPlanner) {
+    if (!user || !suite.id) {
+      _setInviteModalState('no-backend');
+      return;
+    }
+    const memberUids = Array.isArray(suite.memberUids) ? suite.memberUids : [];
+    const isLeader = Boolean(suite.ownerUid === user.uid || suite.hostUid === user.uid);
+    if (!isLeader && !memberUids.includes(user.uid)) {
+      _setInviteModalState('not-host');
+      return;
+    }
+    if (suite.inviteCode && /^\d{5}$/.test(String(suite.inviteCode).trim())) {
+      _currentInviteCode = String(suite.inviteCode).trim();
+      _currentInviteSuiteId = suite.id;
+      if (typeof window !== 'undefined') window._currentInviteCode = _currentInviteCode;
+      _setInviteModalState('ready', _currentInviteCode);
+    } else {
+      _setInviteModalState('error', null, 'Project invite code unavailable.');
+    }
+    return;
   }
 
   // Check if we already have an active invite code for THIS suite in memory
