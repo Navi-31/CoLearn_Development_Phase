@@ -11,6 +11,16 @@ function runBrowserBehaviorTest() {
   const dom = new JSDOM(html, {
     url: 'http://localhost:3000',
     runScripts: 'dangerously',
+    pretendToBeVisual: true,
+    beforeParse(window) {
+      window.tailwind = window.tailwind || {};
+      if (typeof window.requestAnimationFrame !== 'function') {
+        window.requestAnimationFrame = (cb) => setTimeout(() => cb(Date.now()), 0);
+      }
+      if (typeof window.cancelAnimationFrame !== 'function') {
+        window.cancelAnimationFrame = (id) => clearTimeout(id);
+      }
+    },
     // no external fetch
   });
 
