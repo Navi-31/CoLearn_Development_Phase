@@ -418,6 +418,25 @@ function _renderDashboardTab() {
           `).join('')}
         </div>
       </div>
+
+      <!-- Recent Project Activity History -->
+      <div class="bg-white border border-[#E1DFE2] rounded-xl p-6">
+        <div class="flex items-center justify-between mb-3">
+          <div>
+            <h2 class="text-base font-bold text-[#2C2C2C]">Project Activity History</h2>
+            <p class="text-xs text-[#587D90]">Persistent log of project updates, task assignments, status changes, and completions.</p>
+          </div>
+          <span class="text-xs font-semibold text-[#587D90]">${(_tpData.activity || []).length} event(s)</span>
+        </div>
+        <div class="divide-y divide-[#E1DFE2] max-h-72 overflow-y-auto">
+          ${(_tpData.activity || []).slice(0, 20).map(a => `
+            <div class="py-2.5 flex items-center justify-between gap-4 text-xs">
+              <span class="text-[#2C2C2C]">${_tpEsc(a.message)}</span>
+              <span class="text-[11px] text-[#587D90] shrink-0">${new Date(a.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+            </div>
+          `).join('') || '<div class="py-4 text-xs text-[#587D90] text-center">No activity recorded yet.</div>'}
+        </div>
+      </div>
     </div>`;
 }
 
@@ -520,20 +539,27 @@ function _renderKanbanTab() {
         ? `<div class="p-4 text-center text-xs text-[#587D90] border border-dashed border-[#E1DFE2] rounded-lg bg-white/60">No tasks</div>`
         : colTasks.map(t => {
             const assignees = (t.assigneeUids || []).map(uid => _tpMemberById(uid)).filter(Boolean);
+            const isLeader = _tpIsLeader();
             const chips = assignees.length > 0
               ? assignees.map(m => `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-[#F8F9FA] border border-[#E1DFE2] text-[#2C2C2C]"><span class="w-2 h-2 rounded-full" style="background:${_tpEsc(m.color)}"></span>${_tpEsc(m.name)}</span>`).join('')
-              : `<span class="text-[11px] text-[#587D90] italic">Unassigned</span>`;
+              : `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-[#FEF3C7] border border-[#FDE68A] text-[#B45309] font-semibold">Unassigned</span>`;
+            const assignBtn = (isLeader && !_tpIsDone())
+              ? `<button type="button" onclick="event.stopPropagation(); openTpAssignModal('${_tpEsc(t.id)}')" class="ml-auto px-2 py-0.5 rounded-md border border-[#E1DFE2] bg-[#F8F9FA] hover:border-[#0247AE] text-[10px] font-semibold text-[#0247AE] cursor-pointer shrink-0">${assignees.length === 0 ? '+ Assign Member' : 'Reassign'}</button>`
+              : '';
             const overduePill = t.overdueLabel
               ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#FEE2E2] text-[#BA1A1A]">${_tpEsc(t.overdueLabel)}</span>`
               : '';
-            const dlPill = t.deadline
-              ? `<div class="text-[11px] text-[#587D90] flex items-center gap-1 pt-2 border-t border-[#E1DFE2]/70"><span class="material-symbols-outlined text-xs">calendar_today</span><span>${new Date(t.deadline).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span></div>`
+            const dlPill = (t.startDate || t.deadline)
+              ? `<div class="text-[11px] text-[#587D90] flex items-center justify-between gap-2 pt-2 border-t border-[#E1DFE2]/70">
+                  <span class="inline-flex items-center gap-1"><span class="material-symbols-outlined text-xs">calendar_today</span><span>${t.deadline ? new Date(t.deadline).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : 'No deadline'}</span></span>
+                  ${t.startDate ? `<span>Start ${new Date(t.startDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>` : ''}
+                </div>`
               : '';
             return `
               <div onclick="openTaskDetailDrawer('${_tpEsc(t.id)}')" class="bg-white border border-[#E1DFE2] rounded-xl p-3.5 space-y-2.5 hover:border-[#0247AE] transition-all cursor-pointer shadow-xs">
                 <div class="text-xs font-bold text-[#2C2C2C] leading-snug">${_tpEsc(t.title)}</div>
                 <div class="flex flex-wrap gap-1.5">${priorityBadge(t.priority)}${diffBadge(t.difficulty)}${overduePill}</div>
-                <div class="flex flex-wrap gap-1.5">${chips}</div>
+                <div class="flex flex-wrap items-center gap-1.5">${chips}${assignBtn}</div>
                 ${dlPill}
               </div>`;
           }).join('');
@@ -875,12 +901,18 @@ function openCreateTaskModal() {
       </label>
     `).join('');
   }
+  const projNameEl = document.getElementById('tp-task-project-name');
+  if (projNameEl) projNameEl.textContent = _tpData.project ? _tpData.project.name : 'Task Planner';
   const titleEl = document.getElementById('tp-task-title');
   const descEl  = document.getElementById('tp-task-desc');
+  const startEl = document.getElementById('tp-task-start-date');
   const dlEl    = document.getElementById('tp-task-deadline');
+  const statEl  = document.getElementById('tp-task-status');
   if (titleEl) titleEl.value = '';
   if (descEl)  descEl.value = '';
+  if (startEl) startEl.value = '';
   if (dlEl)    dlEl.value = '';
+  if (statEl)  statEl.value = 'todo';
   openModal('modal-tp-task');
 }
 
@@ -890,6 +922,8 @@ async function submitCreateTask() {
   const description = document.getElementById('tp-task-desc')?.value.trim() || '';
   const priority = document.getElementById('tp-task-priority')?.value || 'medium';
   const difficulty = document.getElementById('tp-task-difficulty')?.value || 'medium';
+  const status = document.getElementById('tp-task-status')?.value || 'todo';
+  const startDate = document.getElementById('tp-task-start-date')?.value || null;
   const deadline = document.getElementById('tp-task-deadline')?.value || null;
   const assigneeUids = Array.from(document.querySelectorAll('.tp-assignee-cb:checked')).map(cb => cb.value);
 
@@ -899,7 +933,7 @@ async function submitCreateTask() {
   }
 
   try {
-    const res = await API.createTask(_tpData.project.id, { title, description, priority, difficulty, deadline, assigneeUids });
+    const res = await API.createTask(_tpData.project.id, { title, description, priority, difficulty, status, startDate, deadline, assigneeUids });
     if (res && res.success) {
       closeModal('modal-tp-task');
       showToast('main-toast', 'Task created.', 'dark');
@@ -909,6 +943,52 @@ async function submitCreateTask() {
     }
   } catch (err) {
     showToast('main-toast', `⚠️ ${err.message || 'Failed to create task.'}`, 'dark');
+  }
+}
+
+let _tpAssignTargetTaskId = null;
+
+function openTpAssignModal(taskId) {
+  if (!_tpData || !_tpIsLeader()) return;
+  const task = (_tpData.tasks || []).find(t => t.id === taskId);
+  if (!task) return;
+  _tpAssignTargetTaskId = taskId;
+
+  const titleEl = document.getElementById('tp-assign-task-title');
+  if (titleEl) titleEl.textContent = `${task.code || 'TASK'}: ${task.title}`;
+
+  const currentSet = new Set(task.assigneeUids || []);
+  const listEl = document.getElementById('tp-assign-members-list');
+  if (listEl) {
+    listEl.innerHTML = (_tpData.members || []).map(m => `
+      <label class="flex items-center justify-between p-2.5 border border-[#E1DFE2] rounded-lg hover:bg-[#F8F9FA] cursor-pointer">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <input type="checkbox" class="tp-later-assign-cb rounded border-[#E1DFE2] text-[#0247AE]" value="${_tpEsc(m.uid)}" ${currentSet.has(m.uid) ? 'checked' : ''}/>
+          <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${_tpEsc(m.color)}"></span>
+          <div class="min-w-0">
+            <div class="text-xs font-semibold text-[#2C2C2C] truncate">${_tpEsc(m.name)}</div>
+            <div class="text-[10px] text-[#587D90] truncate">${_tpEsc(m.email || '')}</div>
+          </div>
+        </div>
+        <span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-[#F8F9FA] border border-[#E1DFE2] text-[#587D90] shrink-0">${m.isLeader ? 'Leader' : 'Member'}</span>
+      </label>
+    `).join('');
+  }
+  openModal('modal-tp-assign');
+}
+
+async function submitTpAssignMembers() {
+  if (!_tpData || !_tpAssignTargetTaskId) return;
+  const assigneeUids = Array.from(document.querySelectorAll('.tp-later-assign-cb:checked')).map(cb => cb.value);
+  try {
+    const res = await API.updateTask(_tpData.project.id, _tpAssignTargetTaskId, { assigneeUids });
+    if (res && res.success) {
+      closeModal('modal-tp-assign');
+      showToast('main-toast', assigneeUids.length ? 'Member assignment updated.' : 'Task set to Unassigned.', 'dark');
+      await refreshTaskPlannerData();
+    }
+  } catch (err) {
+    showToast('main-toast', `⚠️ ${err.message || 'Assignment failed.'}`, 'dark');
   }
 }
 
@@ -981,9 +1061,12 @@ function _renderTaskDetailDrawer(task) {
         </div>
 
         <div>
-          <div class="text-xs font-semibold text-[#587D90] mb-1.5">Assigned Members</div>
+          <div class="flex items-center justify-between mb-1.5">
+            <div class="text-xs font-semibold text-[#587D90]">Assigned Members</div>
+            ${(isLeader && !isDoneProject) ? `<button type="button" onclick="openTpAssignModal('${_tpEsc(task.id)}')" class="text-xs font-semibold text-[#0247AE] hover:underline cursor-pointer">${assignees.length ? 'Manage Assignees' : '+ Assign Member'}</button>` : ''}
+          </div>
           <div class="flex flex-wrap gap-1.5">
-            ${assignees.length ? assignees.map(m => `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs bg-[#F8F9FA] border border-[#E1DFE2]"><span class="w-2 h-2 rounded-full" style="background:${_tpEsc(m.color)}"></span>${_tpEsc(m.name)}</span>`).join('') : '<span class="text-xs text-[#587D90]">Unassigned</span>'}
+            ${assignees.length ? assignees.map(m => `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs bg-[#F8F9FA] border border-[#E1DFE2]"><span class="w-2 h-2 rounded-full" style="background:${_tpEsc(m.color)}"></span>${_tpEsc(m.name)}</span>`).join('') : '<span class="px-2.5 py-1 rounded-full text-xs bg-[#FEF3C7] border border-[#FDE68A] text-[#B45309] font-semibold">Unassigned</span>'}
           </div>
         </div>
 
@@ -1252,6 +1335,8 @@ window.shiftTpCalendar           = shiftTpCalendar;
 window.setTpCalMode              = setTpCalMode;
 window.openCreateTaskModal       = openCreateTaskModal;
 window.submitCreateTask          = submitCreateTask;
+window.openTpAssignModal         = openTpAssignModal;
+window.submitTpAssignMembers     = submitTpAssignMembers;
 window.openTaskDetailDrawer      = openTaskDetailDrawer;
 window.closeTaskDetailDrawer     = closeTaskDetailDrawer;
 window.saveTpTaskDescription     = saveTpTaskDescription;
