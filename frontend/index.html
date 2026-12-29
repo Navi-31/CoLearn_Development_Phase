@@ -758,108 +758,92 @@
     </header>
 
     <!-- Main Dashboard Body -->
-    <main class="flex-grow max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
-      <!-- Greeting & Overview Strip -->
-      <div class="mb-8">
-        <h1 class="text-2xl sm:text-3xl font-extrabold text-[#2C2C2C] tracking-tight">
-          Welcome back, <span id="profile-name-greeting" class="text-[#0247AE]">Scholar</span>! 👋
-        </h1>
-        <p class="text-sm text-[#587D90] mt-1">Manage your active academic suites, launch instant study rooms, or review documents.</p>
-      </div>
+    <main class="flex-grow max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col gap-5">
+      <!-- Greeting & Compact Workspace Actions Strip -->
+      <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-4 bg-white border border-[#E1DFE2] rounded-xl p-4 shadow-[0_1px_3px_rgba(45,67,88,0.04)]">
+        <div class="min-w-0">
+          <h1 class="text-xl sm:text-2xl font-extrabold text-[#2C2C2C] tracking-tight">
+            Welcome back, <span id="profile-name-greeting" class="text-[#0247AE]">Scholar</span>! 👋
+          </h1>
+          <p class="text-xs text-[#587D90] mt-0.5">Access your Study Suites and Task Planner Projects side by side.</p>
+        </div>
 
-      <!-- Action & Suites 2-Column Layout -->
-      <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        <!-- Left: My Suites Column (2 Cols) -->
-        <div class="lg:col-span-2 space-y-4">
-          <div class="flex items-center justify-between">
-            <h2 class="text-lg font-bold text-[#2C2C2C] flex items-center gap-2">
-              <span class="material-symbols-outlined text-[#0247AE]">grid_view</span>
-              <span>Active Study Suites</span>
-            </h2>
-            <button type="button" onclick="loadUserSuites()" class="text-xs text-[#587D90] hover:text-[#0247AE] flex items-center gap-1 cursor-pointer">
-              <span class="material-symbols-outlined text-sm">refresh</span>
-              <span>Refresh</span>
+        <!-- Compact Workspace Actions -->
+        <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button type="button" onclick="openCreateWorkspaceChoiceModal('project')" class="btn-primary-stitch text-xs py-2 px-3.5 rounded-lg inline-flex items-center gap-1.5 cursor-pointer">
+            <span class="material-symbols-outlined text-sm">add_box</span>
+            <span>Create Suite / Project</span>
+          </button>
+          <button type="button" onclick="openModal('modal-quick-suite')" class="btn-secondary-stitch text-xs py-2 px-3 rounded-lg inline-flex items-center gap-1.5 cursor-pointer">
+            <span class="material-symbols-outlined text-sm text-[#B45309]">flash_on</span>
+            <span>Quick Session</span>
+          </button>
+          <div class="flex items-center gap-1.5 bg-[#F8F9FA] border border-[#E1DFE2] rounded-lg px-2 py-1">
+            <input id="join-suite-code" type="text" placeholder="5-digit code" maxlength="5" class="w-28 bg-transparent text-xs uppercase focus:outline-none text-[#2C2C2C]" onkeydown="if(event.key==='Enter') handleJoinSuite()"/>
+            <button type="button" onclick="handleJoinSuite()" class="btn-primary-stitch text-[11px] px-2.5 py-1 rounded cursor-pointer">
+              Join
             </button>
           </div>
+        </div>
+      </div>
 
-          <!-- Dynamic Suites Container -->
-          <div id="suites-list" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <!-- Suites rendered dynamically via renderSuites() in dashboard.js -->
-            <div class="p-8 text-center text-[#587D90] border border-dashed border-[#E1DFE2] rounded-xl bg-white col-span-full">
+      <!-- Equal 50/50 Side-by-Side Study Suites & Task Planner Projects -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 flex-1 min-h-0">
+        <!-- LEFT HALF: Active Study Suites -->
+        <section class="bg-white border border-[#E1DFE2] rounded-xl p-4 flex flex-col min-h-[380px] lg:max-h-[calc(100vh-230px)] shadow-[0_2px_8px_rgba(45,67,88,0.04)]">
+          <div class="flex items-center justify-between pb-3 mb-3 border-b border-[#E1DFE2] shrink-0">
+            <h2 class="text-base font-bold text-[#2C2C2C] flex items-center gap-2">
+              <span class="material-symbols-outlined text-[#0247AE] text-lg">grid_view</span>
+              <span>Active Study Suites</span>
+            </h2>
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="openModal('modal-create-suite')" class="text-xs font-semibold text-[#0247AE] hover:underline flex items-center gap-1 cursor-pointer">
+                <span class="material-symbols-outlined text-sm">add</span>
+                <span>New Suite</span>
+              </button>
+              <button type="button" onclick="loadUserSuites()" class="text-xs text-[#587D90] hover:text-[#0247AE] flex items-center gap-1 cursor-pointer">
+                <span class="material-symbols-outlined text-sm">refresh</span>
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Independent Scrollable Suites Container -->
+          <div id="suites-list" class="grid grid-cols-1 sm:grid-cols-2 gap-3 overflow-y-auto pr-1 flex-1 content-start">
+            <div class="p-8 text-center text-[#587D90] border border-dashed border-[#E1DFE2] rounded-xl bg-[#F8F9FA] col-span-full">
               <span class="material-symbols-outlined text-3xl mb-2 text-[#A2B5B9]">school</span>
               <p class="font-semibold text-sm">Loading your suites...</p>
             </div>
           </div>
+        </section>
 
-          <!-- Task Planner Projects Section -->
-          <div class="flex items-center justify-between pt-4">
-            <h2 class="text-lg font-bold text-[#2C2C2C] flex items-center gap-2">
-              <span class="material-symbols-outlined text-[#0247AE]">view_kanban</span>
+        <!-- RIGHT HALF: Task Planner Projects -->
+        <section class="bg-white border border-[#E1DFE2] rounded-xl p-4 flex flex-col min-h-[380px] lg:max-h-[calc(100vh-230px)] shadow-[0_2px_8px_rgba(45,67,88,0.04)]">
+          <div class="flex items-center justify-between pb-3 mb-3 border-b border-[#E1DFE2] shrink-0">
+            <h2 class="text-base font-bold text-[#2C2C2C] flex items-center gap-2">
+              <span class="material-symbols-outlined text-[#0247AE] text-lg">view_kanban</span>
               <span>Task Planner Projects</span>
             </h2>
-            <button type="button" onclick="loadUserProjects()" class="text-xs text-[#587D90] hover:text-[#0247AE] flex items-center gap-1 cursor-pointer">
-              <span class="material-symbols-outlined text-sm">refresh</span>
-              <span>Refresh</span>
-            </button>
-          </div>
-          <div id="projects-list" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div class="p-6 text-center text-[#587D90] border border-dashed border-[#E1DFE2] rounded-xl bg-white col-span-full">
-              <p class="font-semibold text-sm">Loading your Task Planner projects...</p>
-            </div>
-          </div>
-        </div>
-
-        <!-- Right: Action Cluster Column (1 Col) -->
-        <div class="space-y-4">
-          <h2 class="text-lg font-bold text-[#2C2C2C] flex items-center gap-2">
-            <span class="material-symbols-outlined text-[#0247AE]">bolt</span>
-            <span>Workspace Actions</span>
-          </h2>
-
-          <!-- Action Card 1: Create Suite or Project (Task Planner) -->
-          <div class="bg-white border border-[#E1DFE2] rounded-xl p-5 shadow-[0_2px_8px_rgba(45,67,88,0.06)] hover:border-[#0247AE] transition-all">
-            <div class="flex items-start gap-3">
-              <div class="w-10 h-10 rounded-md bg-[#EBF8FF] text-[#0247AE] flex items-center justify-center shrink-0">
-                <span class="material-symbols-outlined">add_box</span>
-              </div>
-              <div class="flex-1 min-w-0">
-                <h3 class="text-sm font-bold text-[#2C2C2C]">Create Workspace</h3>
-                <p class="text-xs text-[#587D90] mt-0.5">Choose between a Study Suite or a collaborative Task Planner Project.</p>
-                <button type="button" onclick="openCreateWorkspaceChoiceModal('project')" class="btn-primary-stitch mt-3 text-xs py-1.5 px-3 rounded cursor-pointer">
-                  Create Suite / Project
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Action Card 2: Instant Study Session -->
-          <div class="bg-white border border-[#E1DFE2] rounded-xl p-5 shadow-[0_2px_8px_rgba(45,67,88,0.06)] hover:border-[#0247AE] transition-all">
-            <div class="flex items-start gap-3">
-              <div class="w-10 h-10 rounded-md bg-[#F6E7D2] text-[#483403] flex items-center justify-center shrink-0">
-                <span class="material-symbols-outlined">flash_on</span>
-              </div>
-              <div class="flex-1 min-w-0">
-                <h3 class="text-sm font-bold text-[#2C2C2C]">Quick Session</h3>
-                <p class="text-xs text-[#587D90] mt-0.5">Start an instant, ephemeral room with whiteboard for quick problem solving.</p>
-                <button type="button" onclick="openModal('modal-quick-suite')" class="btn-secondary-stitch mt-3 text-xs py-1.5 px-3 rounded cursor-pointer">
-                  Start Session
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Action Card 3: Join with Code -->
-          <div class="bg-white border border-[#E1DFE2] rounded-xl p-5 shadow-[0_2px_8px_rgba(45,67,88,0.06)]">
-            <h3 class="text-sm font-bold text-[#2C2C2C] mb-1">Join with Suite Code</h3>
-            <p class="text-xs text-[#587D90] mb-3">Enter the 5-digit code shared by your study group host.</p>
-            <div class="flex gap-2">
-              <input id="join-suite-code" type="text" placeholder="Enter 5-digit code (e.g. 84920)" maxlength="5" class="input-stitch text-xs uppercase" onkeydown="if(event.key==='Enter') handleJoinSuite()"/>
-              <button type="button" onclick="handleJoinSuite()" class="btn-primary-stitch text-xs px-3 py-1.5 rounded shrink-0 cursor-pointer">
-                Join
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="openCreateWorkspaceChoiceModal('project')" class="text-xs font-semibold text-[#0247AE] hover:underline flex items-center gap-1 cursor-pointer">
+                <span class="material-symbols-outlined text-sm">add</span>
+                <span>New Project</span>
+              </button>
+              <button type="button" onclick="loadUserProjects()" class="text-xs text-[#587D90] hover:text-[#0247AE] flex items-center gap-1 cursor-pointer">
+                <span class="material-symbols-outlined text-sm">refresh</span>
+                <span>Refresh</span>
               </button>
             </div>
           </div>
-        </div>
+
+          <!-- Independent Scrollable Projects Container -->
+          <div id="projects-list" class="grid grid-cols-1 sm:grid-cols-2 gap-3 overflow-y-auto pr-1 flex-1 content-start">
+            <div class="p-8 text-center text-[#587D90] border border-dashed border-[#E1DFE2] rounded-xl bg-[#F8F9FA] col-span-full">
+              <span class="material-symbols-outlined text-3xl mb-2 text-[#A2B5B9]">view_kanban</span>
+              <p class="font-semibold text-sm">Loading your Task Planner projects...</p>
+            </div>
+          </div>
+        </section>
       </div>
     </main>
   </section>

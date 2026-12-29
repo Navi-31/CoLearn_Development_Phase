@@ -513,38 +513,51 @@ function renderProjects(projects) {
   container.innerHTML = projects.map(p => {
     const isLeader = u && p.leaderUid === u.uid;
     const isDone = p.status === 'done';
+    const pendingCount = Math.max(0, (p.totalTasks || 0) - (p.completedTasks || 0));
     const statusBadge = isDone
       ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#EBF8EE] text-[#16A34A] border border-[#A7F3D0]">Done</span>`
       : `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#EBF8FF] text-[#0247AE] border border-[#BEE3F8]">In Progress</span>`;
+    const roleBadge = isLeader
+      ? `<span class="text-[#0247AE] font-semibold">Creator / Leader</span>`
+      : `<span class="text-[#587D90]">Member</span>`;
     const deleteBtn = isLeader
       ? `<button type="button" title="Delete project" onclick="event.stopPropagation(); confirmDeleteProject('${escapeHtml(p.id)}', '${escapeHtml(p.name)}')" class="p-1.5 rounded-lg border border-[#E1DFE2] text-[#BA1A1A] hover:bg-[#FEE2E2] transition-colors cursor-pointer shrink-0"><span class="material-symbols-outlined text-sm">delete</span></button>`
       : '';
     const dlText = p.deadline ? `Due ${new Date(p.deadline).toLocaleDateString()}` : 'No deadline';
 
     return `
-      <div onclick="openTaskPlannerProject('${escapeHtml(p.id)}')" class="bg-white border border-[#E1DFE2] rounded-xl p-4 hover:border-[#0247AE] transition-all cursor-pointer shadow-[0_1px_3px_rgba(45,67,88,0.04)] flex flex-col justify-between gap-3">
+      <div onclick="openTaskPlannerProject('${escapeHtml(p.id)}')" class="bg-[#F8F9FA]/60 border border-[#E1DFE2] rounded-xl p-3.5 hover:border-[#0247AE] hover:bg-white transition-all cursor-pointer flex flex-col justify-between gap-2.5">
         <div class="flex items-start justify-between gap-2">
-          <div class="min-w-0">
-            <div class="flex items-center gap-2 flex-wrap">
-              <span class="font-bold text-sm text-[#2C2C2C] truncate">${escapeHtml(p.name)}</span>
-              ${statusBadge}
+          <div class="flex items-start gap-2.5 min-w-0">
+            <div class="w-8 h-8 rounded-lg bg-[#EBF8FF] text-[#0247AE] flex items-center justify-center shrink-0 mt-0.5">
+              <span class="material-symbols-outlined text-base">assignment</span>
             </div>
-            <p class="text-xs text-[#587D90] mt-1 line-clamp-2">${escapeHtml(p.description || 'Collaborative Task Planner project')}</p>
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="font-bold text-sm text-[#2C2C2C] truncate">${escapeHtml(p.name)}</span>
+                ${statusBadge}
+              </div>
+              <p class="text-[11px] text-[#587D90] mt-0.5 line-clamp-1">${escapeHtml(p.description || 'Collaborative Task Planner project')}</p>
+            </div>
           </div>
           ${deleteBtn}
         </div>
-        <div>
-          <div class="flex items-center justify-between text-[11px] text-[#587D90] mb-1">
-            <span>${p.completedTasks}/${p.totalTasks} tasks · ${isLeader ? '<strong class="text-[#0247AE]">Leader</strong>' : 'Member'}</span>
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between text-[11px] text-[#587D90]">
+            <span>${p.memberCount || 1} member(s) · ${roleBadge}</span>
             <span class="font-semibold text-[#2C2C2C]">${p.completionPct}%</span>
           </div>
-          <div class="w-full h-1.5 bg-[#F8F9FA] border border-[#E1DFE2] rounded-full overflow-hidden">
+          <div class="w-full h-1.5 bg-white border border-[#E1DFE2] rounded-full overflow-hidden">
             <div class="h-full bg-[#0247AE] rounded-full" style="width:${p.completionPct}%"></div>
           </div>
-          <div class="flex items-center justify-between text-[11px] text-[#587D90] mt-2">
-            <span>${dlText}</span>
-            ${p.overdueTasks > 0 ? `<span class="text-[#BA1A1A] font-semibold">${p.overdueTasks} overdue</span>` : ''}
+          <div class="flex items-center justify-between text-[11px] text-[#587D90]">
+            <span>${p.completedTasks}/${p.totalTasks} done · ${pendingCount} pending</span>
+            <span class="${p.overdueTasks > 0 ? 'text-[#BA1A1A] font-semibold' : ''}">${p.overdueTasks > 0 ? `${p.overdueTasks} overdue` : dlText}</span>
           </div>
+        </div>
+        <div class="flex items-center justify-between pt-1.5 border-t border-[#E1DFE2]/70 text-[11px]">
+          <span class="text-[#587D90]">${dlText}</span>
+          <span class="font-semibold text-[#0247AE] inline-flex items-center gap-0.5">Open Dashboard <span class="material-symbols-outlined text-xs">arrow_forward</span></span>
         </div>
       </div>`;
   }).join('');
