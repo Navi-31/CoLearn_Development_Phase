@@ -95,20 +95,61 @@ async function _getUserProfile(uid) {
   return { uid, name: 'Member', username: '', email: '' };
 }
 
+const TP_NOTIF_ICONS = {
+  project_created:        '🚀',
+  project_updated:        '📝',
+  project_deadline:       '📅',
+  project_done:           '🏁',
+  project_reopened:       '🔄',
+  project_join_request:   '🙋',
+  project_join_approved:  '✅',
+  project_join_rejected:  '❌',
+  member_joined:          '👋',
+  member_removed:         '🚫',
+  ownership_transfer:     '👑',
+  ownership_accepted:     '👑',
+  ownership_declined:     '👑',
+  task_created:           '📌',
+  task_edited:            '✏️',
+  task_assigned:          '👤',
+  task_unassigned:        '👥',
+  task_status:            '➡️',
+  task_in_progress:       '⚡',
+  task_review:            '🔍',
+  task_completed:         '✅',
+  task_reopened:          '🔁',
+  task_priority:          '🚩',
+  task_deadline:          '⏰',
+  task_deleted:           '🗑️',
+  progress_note:          '💬',
+  task_reminder:          '⏰',
+  task_overdue:           '🚨',
+};
+
 async function _sendNotification(targetUid, title, message, type = 'task_planner', extra = {}) {
   if (!targetUid) return;
   try {
+    const { projectId = null, taskId = null, actorUid = null, actorName = null, ...rest } = extra || {};
     await db.collection('notifications').doc(targetUid).collection('items').add({
-      title,
-      message,
       type,
-      read: false,
+      category: 'task_planner',
+      title,
+      body: message,
+      message,
+      icon: TP_NOTIF_ICONS[type] || '📋',
+      data: { projectId, taskId, actorUid, actorName, ...rest },
+      timestamp: new Date(),
       createdAt: new Date().toISOString(),
-      ...extra,
+      read: false,
     });
   } catch (e) {
     console.warn('[TaskPlanner] Notification write failed:', e.message);
   }
+}
+
+async function _notifyMembers(memberUids, excludeUid, title, message, type, extra = {}) {
+  const unique = [...new Set((memberUids || []).filter(id => id && id !== excludeUid))];
+  await Promise.all(unique.map(uid => _sendNotification(uid, title, message, type, extra)));
 }
 
 async function _logActivity(projectId, entry) {
@@ -120,7 +161,10 @@ async function _logActivity(projectId, entry) {
     taskTitle: entry.taskTitle || '',
     actorUid: entry.actorUid || '',
     actorName: entry.actorName || 'Member',
+    actorEmail: entry.actorEmail || '',
     targetUid: entry.targetUid || null,
+    prevValue: entry.prevValue !== undefined ? entry.prevValue : null,
+    newValue: entry.newValue !== undefined ? entry.newValue : null,
     message: entry.message || '',
     dateKey: _dateKey(entry.createdAt || now),
     createdAt: entry.createdAt || now,
@@ -451,41 +495,97 @@ router.patch('/projects/:id', tpWriteLimiter, requireAuth, async (req, res) => {
       });
     }
 
-    const updates = { updatedAt: new Date().toISOString() };
-    if (typeof name === 'string' && name.trim()) updates.name = name.trim().slice(0, 120);
-    if (typeof description === 'string') updates.description = description.trim();
-    if (deadline !== undefined) {
-      updates.deadline = deadline ? new Date(deadline).toISOString() : null;
-    }
-
     const user = await _getUserProfile(uid);
-    let actMsg = '';
-    let actType = 'project_updated';
+    const actLogs = [];
+    const notifs = [];
+
+    if (typeof name === 'string' && name.trim() && name.trim().slice(0, 120) !== project.name) {
+      const nextName = name.trim().slice(0, 120);
+      updates.name = nextName;
+      actLogs.push({
+        type: 'project_updated',
+        prevValue: project.name,
+        newValue: nextName,
+        message: `${user.name} renamed project from "${project.name}" to "${nextName}"`,
+      });
+      notifs.push({
+        type: 'project_updated',
+        title: `Project Updated: ${nextName}`,
+        body: `${user.name} renamed "${project.name}" to "${nextName}".`,
+      });
+    }
+    if (typeof description === 'string' && description.trim() !== (project.description || '').trim()) {
+      updates.description = description.trim();
+      actLogs.push({
+        type: 'project_updated',
+        message: `${user.name} updated project description`,
+      });
+      notifs.push({
+        type: 'project_updated',
+        title: `Project Updated: ${updates.name || project.name}`,
+        body: `${user.name} updated the project description.`,
+      });
+    }
+    if (deadline !== undefined) {
+      const nextDl = deadline ? new Date(deadline).toISOString() : null;
+      if (nextDl !== (project.deadline || null)) {
+        updates.deadline = nextDl;
+        const prevStr = project.deadline ? new Date(project.deadline).toLocaleDateString() : 'None';
+        const nextStr = nextDl ? new Date(nextDl).toLocaleDateString() : 'None';
+        actLogs.push({
+          type: 'project_deadline',
+          prevValue: prevStr,
+          newValue: nextStr,
+          message: `${user.name} changed project deadline (${prevStr} → ${nextStr})`,
+        });
+        notifs.push({
+          type: 'project_deadline',
+          title: `Deadline Changed: ${updates.name || project.name}`,
+          body: `${user.name} changed project deadline from ${prevStr} to ${nextStr}.`,
+        });
+      }
+    }
 
     if (status === 'done' && project.status !== 'done') {
       updates.status = 'done';
       updates.doneAt = new Date().toISOString();
-      actType = 'project_done';
-      actMsg = `${user.name} marked the project as Done (Read-Only)`;
-    } else if (status === 'in_progress' && project.status === 'done') {
+      actLogs.push({
+        type: 'project_done',
+        message: `${user.name} marked the project as Done (Read-Only)`,
+      });
+      notifs.push({
+        type: 'project_done',
+        title: `Project Completed: ${updates.name || project.name}`,
+        body: `${user.name} marked "${updates.name || project.name}" as Done.`,
+      });
+    } else if ((status === 'in_progress' && project.status === 'done') || (project.status === 'done' && reopenConfirm)) {
       updates.status = 'in_progress';
       updates.doneAt = null;
-      actType = 'project_reopened';
-      actMsg = `${user.name} reopened the project to In Progress`;
-    } else if (project.status === 'done' && reopenConfirm) {
-      updates.status = 'in_progress';
-      updates.doneAt = null;
-      actType = 'project_reopened';
-      actMsg = `${user.name} reopened the project to In Progress`;
+      actLogs.push({
+        type: 'project_reopened',
+        message: `${user.name} reopened the project to In Progress`,
+      });
+      notifs.push({
+        type: 'project_reopened',
+        title: `Project Reopened: ${updates.name || project.name}`,
+        body: `${user.name} reopened "${updates.name || project.name}" to In Progress.`,
+      });
     }
 
     await projRef.update(updates);
-    if (actMsg) {
+    for (const log of actLogs) {
       await _logActivity(req.params.id, {
-        type: actType,
+        ...log,
         actorUid: uid,
         actorName: user.name,
-        message: actMsg,
+        actorEmail: user.email,
+      });
+    }
+    for (const n of notifs) {
+      await _notifyMembers(project.memberUids || [], uid, n.title, n.body, n.type, {
+        projectId: req.params.id,
+        actorUid: uid,
+        actorName: user.name,
       });
     }
 
@@ -701,9 +801,25 @@ router.delete('/projects/:id/members/:memberId', tpWriteLimiter, requireAuth, as
       type: 'member_removed',
       actorUid: uid,
       actorName: leader.name,
+      actorEmail: leader.email,
       targetUid: memberId,
       message: `${leader.name} removed ${removedUser.name}; their tasks were unassigned`,
     });
+    await _sendNotification(
+      memberId,
+      `Removed from Project: ${project.name}`,
+      `${leader.name} removed you from "${project.name}".`,
+      'member_removed',
+      { projectId: req.params.id, actorUid: uid, actorName: leader.name }
+    );
+    await _notifyMembers(
+      memberUids,
+      uid,
+      `Member Removed: ${project.name}`,
+      `${leader.name} removed ${removedUser.name} from "${project.name}".`,
+      'member_removed',
+      { projectId: req.params.id, actorUid: uid, actorName: leader.name }
+    );
 
     _broadcastProjectEvent(req.params.id, 'members_updated');
     return res.json({ success: true });
@@ -863,6 +979,8 @@ router.post('/projects/:id/tasks', tpWriteLimiter, requireAuth, async (req, res)
     const description = String(req.body.description || '').trim();
     const priority = VALID_PRIORITIES.includes(req.body.priority) ? req.body.priority : 'medium';
     const difficulty = VALID_DIFFICULTIES.includes(req.body.difficulty) ? req.body.difficulty : 'medium';
+    const initialStatus = (req.body.status === 'in_progress' || req.body.status === 'todo') ? req.body.status : 'todo';
+    const startDate = req.body.startDate ? new Date(req.body.startDate).toISOString() : null;
     const deadline = req.body.deadline ? new Date(req.body.deadline).toISOString() : null;
     const rawAssignees = Array.isArray(req.body.assigneeUids) ? req.body.assigneeUids : [];
     const assigneeUids = [...new Set(rawAssignees.filter(id => memberUids.includes(id)))];
@@ -879,9 +997,10 @@ router.post('/projects/:id/tasks', tpWriteLimiter, requireAuth, async (req, res)
       title,
       description,
       assigneeUids,
-      status: 'todo',
+      status: initialStatus,
       priority,
       difficulty,
+      startDate: (startDate && !isNaN(new Date(startDate).getTime())) ? startDate : null,
       deadline: (deadline && !isNaN(new Date(deadline).getTime())) ? deadline : null,
       createdByUid: uid,
       createdAt: now,
@@ -900,7 +1019,8 @@ router.post('/projects/:id/tasks', tpWriteLimiter, requireAuth, async (req, res)
       taskTitle: title,
       actorUid: uid,
       actorName: user.name,
-      message: `${user.name} created task ${taskCode}: "${title}"`,
+      actorEmail: user.email,
+      message: `${user.name} created task ${taskCode}: "${title}"${assigneeUids.length === 0 ? ' (Unassigned)' : ''}`,
       createdAt: now,
     });
 
@@ -911,10 +1031,19 @@ router.post('/projects/:id/tasks', tpWriteLimiter, requireAuth, async (req, res)
           `New Task Assigned: ${project.name}`,
           `${user.name} assigned "${title}" to you.`,
           'task_assigned',
-          { projectId: req.params.id, taskId }
+          { projectId: req.params.id, taskId, actorUid: uid, actorName: user.name }
         );
       }
     }
+    const nonAssigneeMembers = memberUids.filter(id => id !== uid && !assigneeUids.includes(id));
+    await _notifyMembers(
+      nonAssigneeMembers,
+      uid,
+      `New Task Created: ${project.name}`,
+      `${user.name} created task "${title}".`,
+      'task_created',
+      { projectId: req.params.id, taskId, actorUid: uid, actorName: user.name }
+    );
 
     _broadcastProjectEvent(req.params.id, 'tasks_updated', { taskId });
     return res.status(201).json({ success: true, task: taskData });
@@ -964,20 +1093,128 @@ router.patch('/projects/:id/tasks/:taskId', tpWriteLimiter, requireAuth, async (
     const now = new Date().toISOString();
     const updates = { updatedAt: now };
     const activities = [];
+    const notifs = [];
+    const taskTitleFinal = (isLeader && typeof req.body.title === 'string' && req.body.title.trim())
+      ? req.body.title.trim().slice(0, 200)
+      : task.title;
 
     // Leader-only fields
     if (isLeader) {
-      if (typeof req.body.title === 'string' && req.body.title.trim()) {
-        updates.title = req.body.title.trim().slice(0, 200);
+      if (typeof req.body.title === 'string' && req.body.title.trim() && req.body.title.trim().slice(0, 200) !== task.title) {
+        updates.title = taskTitleFinal;
+        activities.push({
+          type: 'task_edited',
+          prevValue: task.title,
+          newValue: taskTitleFinal,
+          message: `${user.name} renamed task "${task.title}" to "${taskTitleFinal}"`,
+        });
+        notifs.push({
+          type: 'task_edited',
+          title: `Task Edited: ${project.name}`,
+          body: `${user.name} renamed "${task.title}" to "${taskTitleFinal}".`,
+        });
       }
-      if (VALID_PRIORITIES.includes(req.body.priority)) updates.priority = req.body.priority;
-      if (VALID_DIFFICULTIES.includes(req.body.difficulty)) updates.difficulty = req.body.difficulty;
+      if (VALID_PRIORITIES.includes(req.body.priority) && req.body.priority !== task.priority) {
+        updates.priority = req.body.priority;
+        activities.push({
+          type: 'task_priority',
+          prevValue: task.priority,
+          newValue: req.body.priority,
+          message: `${user.name} changed priority on "${taskTitleFinal}" (${task.priority} → ${req.body.priority})`,
+        });
+        notifs.push({
+          type: 'task_priority',
+          title: `Priority Changed: ${taskTitleFinal}`,
+          body: `${user.name} changed priority from ${task.priority} to ${req.body.priority} in ${project.name}.`,
+        });
+      }
+      if (VALID_DIFFICULTIES.includes(req.body.difficulty) && req.body.difficulty !== task.difficulty) {
+        updates.difficulty = req.body.difficulty;
+        activities.push({
+          type: 'task_edited',
+          prevValue: task.difficulty,
+          newValue: req.body.difficulty,
+          message: `${user.name} changed difficulty on "${taskTitleFinal}" (${task.difficulty} → ${req.body.difficulty})`,
+        });
+      }
+      if (req.body.startDate !== undefined) {
+        const nextStart = req.body.startDate ? new Date(req.body.startDate).toISOString() : null;
+        if (nextStart !== (task.startDate || null)) {
+          updates.startDate = nextStart;
+          activities.push({
+            type: 'task_edited',
+            message: `${user.name} updated start date on "${taskTitleFinal}"`,
+          });
+        }
+      }
       if (req.body.deadline !== undefined) {
-        updates.deadline = req.body.deadline ? new Date(req.body.deadline).toISOString() : null;
+        const nextDl = req.body.deadline ? new Date(req.body.deadline).toISOString() : null;
+        if (nextDl !== (task.deadline || null)) {
+          updates.deadline = nextDl;
+          const prevStr = task.deadline ? new Date(task.deadline).toLocaleDateString() : 'None';
+          const nextStr = nextDl ? new Date(nextDl).toLocaleDateString() : 'None';
+          activities.push({
+            type: 'task_deadline',
+            prevValue: prevStr,
+            newValue: nextStr,
+            message: `${user.name} changed deadline on "${taskTitleFinal}" (${prevStr} → ${nextStr})`,
+          });
+          notifs.push({
+            type: 'task_deadline',
+            title: `Deadline Updated: ${taskTitleFinal}`,
+            body: `${user.name} changed deadline from ${prevStr} to ${nextStr} in ${project.name}.`,
+          });
+        }
       }
       if (Array.isArray(req.body.assigneeUids)) {
         const memberSet = new Set(project.memberUids || []);
-        updates.assigneeUids = [...new Set(req.body.assigneeUids.filter(id => memberSet.has(id)))];
+        const prevAssignees = Array.isArray(task.assigneeUids) ? task.assigneeUids : [];
+        const nextAssignees = [...new Set(req.body.assigneeUids.filter(id => memberSet.has(id)))];
+        const added = nextAssignees.filter(id => !prevAssignees.includes(id));
+        const removed = prevAssignees.filter(id => !nextAssignees.includes(id));
+
+        if (added.length > 0 || removed.length > 0) {
+          updates.assigneeUids = nextAssignees;
+          const addedProfiles = await Promise.all(added.map(id => _getUserProfile(id)));
+          const removedProfiles = await Promise.all(removed.map(id => _getUserProfile(id)));
+          if (added.length > 0) {
+            const names = addedProfiles.map(p => p.name).join(', ');
+            const actType = prevAssignees.length === 0 ? 'task_assigned' : 'task_assigned';
+            activities.push({
+              type: actType,
+              message: `${user.name} assigned ${names} to "${taskTitleFinal}"`,
+            });
+            for (const p of addedProfiles) {
+              if (p.uid !== uid) {
+                await _sendNotification(
+                  p.uid,
+                  `Task Assigned: ${project.name}`,
+                  `${user.name} assigned "${taskTitleFinal}" to you.`,
+                  'task_assigned',
+                  { projectId: req.params.id, taskId: task.id, actorUid: uid, actorName: user.name }
+                );
+              }
+            }
+          }
+          if (removed.length > 0) {
+            const names = removedProfiles.map(p => p.name).join(', ');
+            activities.push({
+              type: 'task_unassigned',
+              message: `${user.name} removed ${names} from "${taskTitleFinal}"`,
+            });
+            for (const p of removedProfiles) {
+              if (p.uid !== uid) {
+                await _sendNotification(
+                  p.uid,
+                  `Unassigned from Task: ${project.name}`,
+                  `${user.name} removed you from "${taskTitleFinal}".`,
+                  'task_unassigned',
+                  { projectId: req.params.id, taskId: task.id, actorUid: uid, actorName: user.name }
+                );
+              }
+            }
+          }
+        }
       }
     }
 
@@ -990,7 +1227,12 @@ router.patch('/projects/:id/tasks/:taskId', tpWriteLimiter, requireAuth, async (
         updates.description = req.body.description.trim();
         activities.push({
           type: 'progress_note',
-          message: `${user.name} updated progress description on "${task.title}"`,
+          message: `${user.name} updated progress description on "${taskTitleFinal}"`,
+        });
+        notifs.push({
+          type: 'progress_note',
+          title: `Task Progress Updated: ${taskTitleFinal}`,
+          body: `${user.name} updated the task description in ${project.name}.`,
         });
       }
     }
@@ -1009,17 +1251,15 @@ router.patch('/projects/:id/tasks/:taskId', tpWriteLimiter, requireAuth, async (
         updates.completedAt = now;
         activities.push({
           type: 'submitted_review',
-          message: `${user.name} submitted "${task.title}" for review`,
+          prevValue: task.status,
+          newValue: 'in_review',
+          message: `${user.name} submitted "${taskTitleFinal}" for review`,
         });
-        if (project.leaderUid !== uid) {
-          await _sendNotification(
-            project.leaderUid,
-            `Ready for Review: ${project.name}`,
-            `${user.name} submitted "${task.title}" for review.`,
-            'task_review',
-            { projectId: req.params.id, taskId: task.id }
-          );
-        }
+        notifs.push({
+          type: 'task_review',
+          title: `Ready for Review: ${project.name}`,
+          body: `${user.name} submitted "${taskTitleFinal}" for review.`,
+        });
       } else if (nextStatus === 'completed') {
         if (!isLeader) {
           return res.status(403).json({ success: false, error: 'Only the Project Leader can approve and mark a task Completed.' });
@@ -1034,7 +1274,14 @@ router.patch('/projects/:id/tasks/:taskId', tpWriteLimiter, requireAuth, async (
         }
         activities.push({
           type: 'task_approved',
-          message: `${user.name} approved "${task.title}" as Completed`,
+          prevValue: task.status,
+          newValue: 'completed',
+          message: `${user.name} approved "${taskTitleFinal}" as Completed`,
+        });
+        notifs.push({
+          type: 'task_completed',
+          title: `Task Completed: ${project.name}`,
+          body: `${user.name} marked "${taskTitleFinal}" as Completed.`,
         });
       } else if (nextStatus === 'todo' || nextStatus === 'in_progress') {
         if (!isLeader && !isAssignee) {
@@ -1046,12 +1293,27 @@ router.patch('/projects/:id/tasks/:taskId', tpWriteLimiter, requireAuth, async (
           updates.approvedAt = null;
           activities.push({
             type: 'task_reopened',
-            message: `${user.name} moved "${task.title}" back to ${nextStatus === 'in_progress' ? 'In Progress' : 'To Do'}`,
+            prevValue: task.status,
+            newValue: nextStatus,
+            message: `${user.name} reopened "${taskTitleFinal}" to ${nextStatus === 'in_progress' ? 'In Progress' : 'To Do'}`,
+          });
+          notifs.push({
+            type: 'task_reopened',
+            title: `Task Reopened: ${project.name}`,
+            body: `${user.name} reopened "${taskTitleFinal}".`,
           });
         } else {
+          const isToInProg = nextStatus === 'in_progress';
           activities.push({
             type: 'status_changed',
-            message: `${user.name} moved "${task.title}" to ${nextStatus === 'in_progress' ? 'In Progress' : 'To Do'}`,
+            prevValue: task.status,
+            newValue: nextStatus,
+            message: `${user.name} moved "${taskTitleFinal}" to ${isToInProg ? 'In Progress' : 'To Do'}`,
+          });
+          notifs.push({
+            type: isToInProg ? 'task_in_progress' : 'task_status',
+            title: `Task Status Updated: ${project.name}`,
+            body: `${user.name} moved "${taskTitleFinal}" to ${isToInProg ? 'In Progress' : 'To Do'}.`,
           });
         }
       }
@@ -1062,11 +1324,22 @@ router.patch('/projects/:id/tasks/:taskId', tpWriteLimiter, requireAuth, async (
       await _logActivity(req.params.id, {
         type: act.type,
         taskId: task.id,
-        taskTitle: updates.title || task.title,
+        taskTitle: taskTitleFinal,
         actorUid: uid,
         actorName: user.name,
+        actorEmail: user.email,
+        prevValue: act.prevValue !== undefined ? act.prevValue : null,
+        newValue: act.newValue !== undefined ? act.newValue : null,
         message: act.message,
         createdAt: now,
+      });
+    }
+    for (const n of notifs) {
+      await _notifyMembers(project.memberUids || [], uid, n.title, n.body, n.type, {
+        projectId: req.params.id,
+        taskId: task.id,
+        actorUid: uid,
+        actorName: user.name,
       });
     }
 
@@ -1139,6 +1412,7 @@ router.delete('/projects/:id/tasks/:taskId', tpWriteLimiter, requireAuth, async 
       return res.status(403).json({ success: false, error: 'Only the Project Leader can delete tasks.' });
     }
 
+    const project = projSnap.data();
     const task = taskSnap.data();
     const user = await _getUserProfile(uid);
     await taskSnap.ref.delete();
@@ -1148,8 +1422,17 @@ router.delete('/projects/:id/tasks/:taskId', tpWriteLimiter, requireAuth, async 
       taskTitle: task.title,
       actorUid: uid,
       actorName: user.name,
+      actorEmail: user.email,
       message: `${user.name} deleted task "${task.title}"`,
     });
+    await _notifyMembers(
+      project.memberUids || [],
+      uid,
+      `Task Deleted: ${project.name}`,
+      `${user.name} deleted "${task.title}".`,
+      'task_deleted',
+      { projectId: req.params.id, taskId: task.id, actorUid: uid, actorName: user.name }
+    );
 
     _broadcastProjectEvent(req.params.id, 'tasks_updated', { taskId: task.id });
     return res.json({ success: true });
