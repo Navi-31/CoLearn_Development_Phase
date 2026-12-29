@@ -55,8 +55,21 @@ async function initTaskPlannerView() {
     ownerUid: (_tpData && _tpData.project) ? _tpData.project.leaderUid : u.uid,
     hostUid: (_tpData && _tpData.project) ? _tpData.project.leaderUid : u.uid,
     memberUids: (_tpData && _tpData.project) ? _tpData.project.memberUids : [u.uid],
+    members: (_tpData && _tpData.members) ? _tpData.members : [],
   };
   AppState.currentSuite = projectSuiteShim;
+
+  // Mount shared Study Suite overlays (Video Call & Group Chat) into Task Planner workspace
+  const vcOverlay = document.getElementById('video-call-overlay');
+  const tpMainWrap = document.getElementById('tp-main-wrap');
+  if (vcOverlay && tpMainWrap && vcOverlay.parentElement !== tpMainWrap) {
+    tpMainWrap.appendChild(vcOverlay);
+  }
+  const chatPanel = document.getElementById('chat-panel');
+  const tpBodyWrap = document.getElementById('tp-body-wrap');
+  if (chatPanel && tpBodyWrap && chatPanel.parentElement !== tpBodyWrap) {
+    tpBodyWrap.appendChild(chatPanel);
+  }
 
   if (typeof initVoice === 'function')       initVoice(projId, u.uid, u.name);
   if (typeof initVideoCall === 'function')   initVideoCall(projId, u.uid, u.name);
@@ -72,7 +85,14 @@ async function initTaskPlannerView() {
     }
   }, 60000);
 
-  setTaskPlannerTab(AppState.tpCurrentTab || 'dashboard');
+  if (window._tpPendingOpenTaskId) {
+    const pendingTaskId = window._tpPendingOpenTaskId;
+    window._tpPendingOpenTaskId = null;
+    setTaskPlannerTab('tasks');
+    openTaskDetailDrawer(pendingTaskId);
+  } else {
+    setTaskPlannerTab(AppState.tpCurrentTab || 'dashboard');
+  }
 }
 
 function cleanupTaskPlannerView() {
@@ -84,6 +104,18 @@ function cleanupTaskPlannerView() {
     clearInterval(_tpReminderTimer);
     _tpReminderTimer = null;
   }
+  // Restore shared overlays back to #view-workspace before cleanup
+  const vcOverlay = document.getElementById('video-call-overlay');
+  const wsMain = document.getElementById('ws-main');
+  if (vcOverlay && wsMain && vcOverlay.parentElement !== wsMain) {
+    wsMain.insertBefore(vcOverlay, wsMain.querySelector('#taskbar'));
+  }
+  const chatPanel = document.getElementById('chat-panel');
+  const wsSidebar = document.getElementById('ws-sidebar');
+  if (chatPanel && wsSidebar && wsSidebar.parentElement && chatPanel.parentElement !== wsSidebar.parentElement) {
+    wsSidebar.parentElement.appendChild(chatPanel);
+  }
+
   if (typeof cleanupVoice === 'function')       cleanupVoice();
   if (typeof cleanupVideoCall === 'function')   cleanupVideoCall();
   if (typeof cleanupScreenShare === 'function') cleanupScreenShare();

@@ -1486,6 +1486,57 @@ setInterval(function() {
     }
   }
 
+  // Sync Task Planner Sidebar active voice call bar & Call/Share buttons
+  var tpVoiceBar = document.getElementById('tp-active-voice-call-bar');
+  if (tpVoiceBar) {
+    if (isVoiceActive) {
+      tpVoiceBar.style.display = 'block';
+      var tpIsMuted = (typeof _voiceMuted !== 'undefined') ? _voiceMuted : (window._voiceMuted !== false);
+      var tpMuteBtn = document.getElementById('tp-voice-bar-mute-btn');
+      if (tpMuteBtn) {
+        tpMuteBtn.innerHTML = tpIsMuted
+          ? '<span class="material-symbols-outlined text-sm mr-1.5">mic_off</span><span>Unmute</span>'
+          : '<span class="material-symbols-outlined text-sm mr-1.5">mic</span><span>Mute</span>';
+        tpMuteBtn.classList.toggle('bg-[#FFFFFF]/35', tpIsMuted);
+      }
+      var tpPartEl = document.getElementById('tp-voice-bar-participants');
+      if (tpPartEl) {
+        var tpNames = [];
+        if (window.AppState && window.AppState.currentUser && window.AppState.currentUser.name) {
+          tpNames.push(window.AppState.currentUser.name);
+        }
+        if (typeof _audioElements !== 'undefined' && _audioElements) {
+          Object.keys(_audioElements).forEach(function(pid) {
+            var pname = (typeof _resolveVoicePeerName === 'function') ? _resolveVoicePeerName(pid) : 'Member';
+            if (pname && tpNames.indexOf(pname) === -1) tpNames.push(pname);
+          });
+        }
+        tpPartEl.textContent = tpNames.length ? tpNames.join(', ') : 'You';
+      }
+    } else {
+      tpVoiceBar.style.display = 'none';
+    }
+  }
+
+  var tpAudioBtn = document.getElementById('tp-btn-audio');
+  if (tpAudioBtn) {
+    var tpMicActive = isVoiceActive && !((typeof _voiceMuted !== 'undefined') ? _voiceMuted : true);
+    tpAudioBtn.classList.toggle('border-[#0247AE]', tpMicActive);
+    tpAudioBtn.classList.toggle('bg-[#EBF8FF]', tpMicActive);
+  }
+  var tpVideoBtn = document.getElementById('tp-btn-video');
+  if (tpVideoBtn) {
+    var tpInVideo = (typeof _vcInCall !== 'undefined' && _vcInCall);
+    tpVideoBtn.classList.toggle('border-[#0247AE]', tpInVideo);
+    tpVideoBtn.classList.toggle('bg-[#EBF8FF]', tpInVideo);
+  }
+  var tpScreenBtn = document.getElementById('tp-btn-screen');
+  if (tpScreenBtn) {
+    var tpInScreen = (typeof _ssIsPresenting !== 'undefined' && _ssIsPresenting);
+    tpScreenBtn.classList.toggle('border-[#0247AE]', tpInScreen);
+    tpScreenBtn.classList.toggle('bg-[#EBF8FF]', tpInScreen);
+  }
+
   // Toggle Bottom Toolbar Visibility based on Room Hub & Calls
   var toolbar = document.querySelector('.bottom-toolbar');
   if (toolbar && typeof AppState !== 'undefined') {

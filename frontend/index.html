@@ -1604,8 +1604,8 @@
     </div>
 
     <!-- Body: Main Area + Right Sidebar -->
-    <div class="flex flex-1 min-h-0 overflow-hidden">
-      <div class="flex-1 flex flex-col min-w-0 overflow-hidden relative">
+    <div id="tp-body-wrap" class="flex flex-1 min-h-0 overflow-hidden relative">
+      <div id="tp-main-wrap" class="flex-1 flex flex-col min-w-0 overflow-hidden relative">
         <main id="tp-main" class="flex-1 overflow-y-auto p-6">
           <div id="tp-tab-dashboard"></div>
           <div id="tp-tab-tasks" class="hidden"></div>
@@ -1652,17 +1652,44 @@
         <div class="p-3 border-b border-[#E1DFE2]">
           <div class="text-[11px] font-bold text-[#587D90] uppercase tracking-wider mb-2">Call &amp; Share</div>
           <div class="grid grid-cols-3 gap-2">
-            <button type="button" onclick="toggleMic()" class="flex flex-col items-center justify-center py-2 px-1 rounded-lg border border-[#E1DFE2] bg-[#F8F9FA] hover:border-[#0247AE] text-[#2C2C2C] cursor-pointer">
+            <button type="button" id="tp-btn-audio" onclick="toggleMic()" class="flex flex-col items-center justify-center py-2 px-1 rounded-lg border border-[#E1DFE2] bg-[#F8F9FA] hover:border-[#0247AE] text-[#2C2C2C] cursor-pointer transition-colors">
               <span class="material-symbols-outlined text-base text-[#0247AE]">call</span>
               <span class="text-[10px] font-semibold mt-0.5">Audio Call</span>
             </button>
-            <button type="button" onclick="toggleCam()" class="flex flex-col items-center justify-center py-2 px-1 rounded-lg border border-[#E1DFE2] bg-[#F8F9FA] hover:border-[#0247AE] text-[#2C2C2C] cursor-pointer">
+            <button type="button" id="tp-btn-video" onclick="toggleCam()" class="flex flex-col items-center justify-center py-2 px-1 rounded-lg border border-[#E1DFE2] bg-[#F8F9FA] hover:border-[#0247AE] text-[#2C2C2C] cursor-pointer transition-colors">
               <span class="material-symbols-outlined text-base text-[#0247AE]">videocam</span>
               <span class="text-[10px] font-semibold mt-0.5">Video Call</span>
             </button>
-            <button type="button" onclick="toggleScreenShare()" class="flex flex-col items-center justify-center py-2 px-1 rounded-lg border border-[#E1DFE2] bg-[#F8F9FA] hover:border-[#0247AE] text-[#2C2C2C] cursor-pointer">
+            <button type="button" id="tp-btn-screen" onclick="toggleScreenShare()" class="flex flex-col items-center justify-center py-2 px-1 rounded-lg border border-[#E1DFE2] bg-[#F8F9FA] hover:border-[#0247AE] text-[#2C2C2C] cursor-pointer transition-colors">
               <span class="material-symbols-outlined text-base text-[#0247AE]">screen_share</span>
               <span class="text-[10px] font-semibold mt-0.5">Screen Share</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Active Voice Call Panel inside Task Planner Sidebar -->
+        <div id="tp-active-voice-call-bar" style="display:none;" class="mx-3 mt-3 rounded-xl bg-[#16A34A] text-[#FFFFFF] p-3.5 shadow-sm">
+          <div class="flex items-center justify-between mb-2">
+            <div class="flex items-center space-x-2">
+              <span class="relative flex h-2.5 w-2.5">
+                <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#FFFFFF] opacity-75"></span>
+                <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#FFFFFF]"></span>
+              </span>
+              <span class="text-xs font-bold tracking-wide uppercase">Voice Call Active</span>
+            </div>
+            <span class="material-symbols-outlined text-base text-[#FFFFFF]/90">mic</span>
+          </div>
+          <p class="text-xs text-[#FFFFFF]/90 mb-3 truncate">
+            In call: <span id="tp-voice-bar-participants" class="font-semibold text-[#FFFFFF]">You</span>
+          </p>
+          <div class="flex items-center space-x-2">
+            <button type="button" id="tp-voice-bar-mute-btn" onclick="toggleMic()" class="flex-1 inline-flex items-center justify-center px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#FFFFFF]/20 hover:bg-[#FFFFFF]/30 text-[#FFFFFF] transition-colors cursor-pointer">
+              <span class="material-symbols-outlined text-sm mr-1.5">mic_off</span>
+              <span>Unmute</span>
+            </button>
+            <button type="button" onclick="endVoiceCall()" class="flex-1 inline-flex items-center justify-center px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#FFFFFF] text-[#16A34A] hover:bg-[#F8F9FA] transition-colors cursor-pointer">
+              <span class="material-symbols-outlined text-sm mr-1.5">call_end</span>
+              <span>End Call</span>
             </button>
           </div>
         </div>
