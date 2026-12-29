@@ -20,22 +20,49 @@ var _notifUserId    = null;
 var _notifUnsub     = null;
 var _notifPanelOpen = false;
 var _wsNotifPanelOpen = false;
+var _tpNotifPanelOpen = false;
 var _notifications  = [];
 var _notifRetryTimer = null;
 
 var NOTIF_CONFIG = {
-  screen_share_start: { icon: '📺', title: 'Screen Share Started' },
-  screen_share_stop:  { icon: '📺', title: 'Screen Share Ended' },
-  voice_join:         { icon: '🎤', title: 'Joined Voice' },
-  voice_leave:        { icon: '🎤', title: 'Left Voice' },
-  video_join:         { icon: '📹', title: 'Joined Video' },
-  video_leave:        { icon: '📹', title: 'Left Video' },
-  private_message:    { icon: '💬', title: 'Private Message' },
-  member_removed:     { icon: '🚫', title: 'Removed from Suite' },
-  suite_invitation:   { icon: '🔑', title: 'Suite Invitation' },
-  member_joined:      { icon: '👋', title: 'Member Joined' },
-  join_request:       { icon: '🙋', title: 'Join Request' },
-  generic:            { icon: '🔔', title: 'Notification' },
+  screen_share_start:    { icon: '📺', title: 'Screen Share Started' },
+  screen_share_stop:     { icon: '📺', title: 'Screen Share Ended' },
+  voice_join:            { icon: '🎤', title: 'Joined Voice' },
+  voice_leave:           { icon: '🎤', title: 'Left Voice' },
+  video_join:            { icon: '📹', title: 'Joined Video' },
+  video_leave:           { icon: '📹', title: 'Left Video' },
+  private_message:       { icon: '💬', title: 'Private Message' },
+  member_removed:        { icon: '🚫', title: 'Removed from Workspace' },
+  suite_invitation:      { icon: '🔑', title: 'Suite Invitation' },
+  member_joined:         { icon: '👋', title: 'Member Joined' },
+  join_request:          { icon: '🙋', title: 'Join Request' },
+  project_created:       { icon: '🚀', title: 'Project Created' },
+  project_updated:       { icon: '📝', title: 'Project Updated' },
+  project_deadline:      { icon: '📅', title: 'Project Deadline Changed' },
+  project_done:          { icon: '🏁', title: 'Project Marked Done' },
+  project_reopened:      { icon: '🔄', title: 'Project Reopened' },
+  project_join_request:  { icon: '🙋', title: 'Project Join Request' },
+  project_join_approved: { icon: '✅', title: 'Project Request Approved' },
+  project_join_rejected: { icon: '❌', title: 'Project Request Declined' },
+  ownership_transfer:    { icon: '👑', title: 'Ownership Transfer Request' },
+  ownership_accepted:    { icon: '👑', title: 'Ownership Accepted' },
+  ownership_declined:    { icon: '👑', title: 'Ownership Declined' },
+  task_created:          { icon: '📌', title: 'Task Created' },
+  task_edited:           { icon: '✏️', title: 'Task Updated' },
+  task_assigned:         { icon: '👤', title: 'Task Assigned' },
+  task_unassigned:       { icon: '👥', title: 'Task Unassigned' },
+  task_status:           { icon: '➡️', title: 'Task Status Changed' },
+  task_in_progress:      { icon: '⚡', title: 'Task In Progress' },
+  task_review:           { icon: '🔍', title: 'Submitted for Review' },
+  task_completed:        { icon: '✅', title: 'Task Completed' },
+  task_reopened:         { icon: '🔁', title: 'Task Reopened' },
+  task_priority:         { icon: '🚩', title: 'Task Priority Changed' },
+  task_deadline:         { icon: '⏰', title: 'Task Deadline Changed' },
+  task_deleted:          { icon: '🗑️', title: 'Task Deleted' },
+  progress_note:         { icon: '💬', title: 'Task Progress Update' },
+  task_reminder:         { icon: '⏰', title: 'Deadline Approaching' },
+  task_overdue:          { icon: '🚨', title: 'Overdue Task' },
+  generic:               { icon: '🔔', title: 'Notification' },
 };
 
 async function initNotifications(userId) {
@@ -203,8 +230,20 @@ function getUnreadNotificationCount() {
 
 function toggleNotificationPanel(target) {
   var isWs = target === 'ws' || (!target && window.AppState && window.AppState.currentView === 'view-workspace');
+  var isTp = target === 'tp' || (!target && document.getElementById('view-task-planner')?.classList.contains('active'));
 
-  if (isWs) {
+  if (isTp) {
+    _tpNotifPanelOpen = !_tpNotifPanelOpen;
+    var tpPanel = document.getElementById('tp-notification-dropdown');
+    if (tpPanel) tpPanel.classList.toggle('hidden', !_tpNotifPanelOpen);
+    if (_tpNotifPanelOpen) {
+      setTimeout(function() {
+        _notifications.filter(function(n) { return !n.read; }).slice(0, 10).forEach(function(n) {
+          markNotificationRead(n.id);
+        });
+      }, 1500);
+    }
+  } else if (isWs) {
     _wsNotifPanelOpen = !_wsNotifPanelOpen;
     var wsPanel = document.getElementById('ws-notification-dropdown');
     if (wsPanel) wsPanel.classList.toggle('hidden', !_wsNotifPanelOpen);
@@ -272,7 +311,8 @@ function _updateBadge() {
   var count = getUnreadNotificationCount();
   var badges = [
     document.getElementById('notification-count'),
-    document.getElementById('ws-notification-count')
+    document.getElementById('ws-notification-count'),
+    document.getElementById('tp-notification-count')
   ];
 
   badges.forEach(function(badge) {
@@ -291,7 +331,8 @@ function _updateBadge() {
 function _renderNotificationList() {
   var lists = [
     document.getElementById('notification-list'),
-    document.getElementById('ws-notification-list')
+    document.getElementById('ws-notification-list'),
+    document.getElementById('tp-notification-list')
   ];
 
   var html = '';
@@ -332,6 +373,28 @@ function _handleNotificationClick(notifId) {
     if (typeof setWSState === 'function') {
       setWSState('invite');
     }
+  } else if (n.data && n.data.projectId) {
+    var targetProjectId = n.data.projectId;
+    var targetTaskId = n.data.taskId || null;
+    if (_tpNotifPanelOpen) {
+      _tpNotifPanelOpen = false;
+      var tpPanel = document.getElementById('tp-notification-dropdown');
+      if (tpPanel) tpPanel.classList.add('hidden');
+    }
+    if (_notifPanelOpen) {
+      _notifPanelOpen = false;
+      var dashPanel = document.getElementById('notification-dropdown');
+      if (dashPanel) dashPanel.classList.add('hidden');
+    }
+    var inTargetProj = window.AppState && window.AppState.currentProject && window.AppState.currentProject.id === targetProjectId &&
+      document.getElementById('view-task-planner')?.classList.contains('active');
+    if (!inTargetProj && typeof window.openTaskPlannerProject === 'function') {
+      window._tpPendingOpenTaskId = targetTaskId;
+      window.openTaskPlannerProject(targetProjectId);
+    } else if (targetTaskId && typeof window.openTaskDetailDrawer === 'function') {
+      if (typeof window.setTaskPlannerTab === 'function') window.setTaskPlannerTab('tasks');
+      window.openTaskDetailDrawer(targetTaskId);
+    }
   }
 }
 
@@ -360,6 +423,13 @@ document.addEventListener('click', function(e) {
     _wsNotifPanelOpen = false;
     var wsPanel = document.getElementById('ws-notification-dropdown');
     if (wsPanel) wsPanel.classList.add('hidden');
+  }
+
+  var wrapTp = document.getElementById('tp-notification-bell-wrap');
+  if (_tpNotifPanelOpen && wrapTp && !wrapTp.contains(e.target)) {
+    _tpNotifPanelOpen = false;
+    var tpPanel = document.getElementById('tp-notification-dropdown');
+    if (tpPanel) tpPanel.classList.add('hidden');
   }
 });
 
