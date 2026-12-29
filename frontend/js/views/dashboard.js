@@ -411,3 +411,172 @@ async function createSuite(type) {
     showToast('main-toast', '⚠️ Server error. Please try again.');
   }
 }
+
+/* ── Task Planner Projects on Dashboard ──────────────────────── */
+let _selectedWorkspaceType = 'project';
+
+function openCreateWorkspaceChoiceModal(defaultType = 'project') {
+  selectWorkspaceChoice(defaultType);
+  openModal('modal-create-workspace-choice');
+}
+
+function selectWorkspaceChoice(type) {
+  _selectedWorkspaceType = type === 'suite' ? 'suite' : 'project';
+  const suiteCard = document.getElementById('cw-card-suite');
+  const projCard  = document.getElementById('cw-card-project');
+  const projForm  = document.getElementById('cw-project-fields');
+  const suiteNote = document.getElementById('cw-suite-note');
+  const submitBtn = document.getElementById('cw-submit-btn');
+
+  if (suiteCard) {
+    suiteCard.classList.toggle('border-[#0247AE]', _selectedWorkspaceType === 'suite');
+    suiteCard.classList.toggle('bg-[#EBF8FF]/40', _selectedWorkspaceType === 'suite');
+    suiteCard.classList.toggle('border-[#E1DFE2]', _selectedWorkspaceType !== 'suite');
+  }
+  if (projCard) {
+    projCard.classList.toggle('border-[#0247AE]', _selectedWorkspaceType === 'project');
+    projCard.classList.toggle('bg-[#EBF8FF]/40', _selectedWorkspaceType === 'project');
+    projCard.classList.toggle('border-[#E1DFE2]', _selectedWorkspaceType !== 'project');
+  }
+  if (projForm) projForm.classList.toggle('hidden', _selectedWorkspaceType !== 'project');
+  if (suiteNote) suiteNote.classList.toggle('hidden', _selectedWorkspaceType !== 'suite');
+  if (submitBtn) submitBtn.textContent = _selectedWorkspaceType === 'suite' ? 'Continue to Suite Setup' : 'Create Project';
+}
+
+async function submitWorkspaceChoice() {
+  if (_selectedWorkspaceType === 'suite') {
+    closeModal('modal-create-workspace-choice');
+    openModal('modal-create-suite');
+    return;
+  }
+
+  const nameEl = document.getElementById('cw-project-name');
+  const descEl = document.getElementById('cw-project-desc');
+  const dlEl   = document.getElementById('cw-project-deadline');
+  const name   = nameEl ? nameEl.value.trim() : '';
+  const description = descEl ? descEl.value.trim() : '';
+  const deadline    = dlEl && dlEl.value ? dlEl.value : null;
+
+  if (!name) {
+    showToast('main-toast', '⚠️ Please enter a project name.', 'dark');
+    if (nameEl) nameEl.focus();
+    return;
+  }
+
+  try {
+    const res = await API.createProject({ name, description, deadline });
+    if (res && res.success && res.project) {
+      closeModal('modal-create-workspace-choice');
+      if (nameEl) nameEl.value = '';
+      if (descEl) descEl.value = '';
+      if (dlEl) dlEl.value = '';
+      loadUserProjects().catch(() => {});
+      openTaskPlannerProject(res.project.id);
+    } else {
+      showToast('main-toast', `⚠️ ${(res && res.error) || 'Could not create project.'}`, 'dark');
+    }
+  } catch (err) {
+    showToast('main-toast', `⚠️ ${err.message || 'Server error creating project.'}`, 'dark');
+  }
+}
+
+async function loadUserProjects() {
+  const u = AppState.currentUser;
+  if (!u || !u.uid) return;
+  const container = document.getElementById('projects-list');
+  if (!container) return;
+
+  try {
+    const data = await API.getProjects();
+    if (!AppState.currentUser || AppState.currentUser.uid !== u.uid) return;
+    renderProjects((data && data.success) ? (data.projects || []) : []);
+  } catch (_) {
+    renderProjects([]);
+  }
+}
+
+function renderProjects(projects) {
+  const container = document.getElementById('projects-list');
+  if (!container) return;
+  const u = AppState.currentUser;
+
+  if (!projects || projects.length === 0) {
+    container.innerHTML = `
+      <div class="p-6 text-center text-[#587D90] border border-dashed border-[#E1DFE2] rounded-xl bg-white col-span-full">
+        <span class="material-symbols-outlined text-3xl mb-1 text-[#A2B5B9]">view_kanban</span>
+        <div class="font-semibold text-sm text-[#2C2C2C]">No Task Planner projects yet.</div>
+        <div class="text-xs mt-1">Click <strong>Create Workspace</strong> to start a collaborative group project.</div>
+      </div>`;
+    return;
+  }
+
+  container.innerHTML = projects.map(p => {
+    const isLeader = u && p.leaderUid === u.uid;
+    const isDone = p.status === 'done';
+    const statusBadge = isDone
+      ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#EBF8EE] text-[#16A34A] border border-[#A7F3D0]">Done</span>`
+      : `<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#EBF8FF] text-[#0247AE] border border-[#BEE3F8]">In Progress</span>`;
+    const deleteBtn = isLeader
+      ? `<button type="button" title="Delete project" onclick="event.stopPropagation(); confirmDeleteProject('${escapeHtml(p.id)}', '${escapeHtml(p.name)}')" class="p-1.5 rounded-lg border border-[#E1DFE2] text-[#BA1A1A] hover:bg-[#FEE2E2] transition-colors cursor-pointer shrink-0"><span class="material-symbols-outlined text-sm">delete</span></button>`
+      : '';
+    const dlText = p.deadline ? `Due ${new Date(p.deadline).toLocaleDateString()}` : 'No deadline';
+
+    return `
+      <div onclick="openTaskPlannerProject('${escapeHtml(p.id)}')" class="bg-white border border-[#E1DFE2] rounded-xl p-4 hover:border-[#0247AE] transition-all cursor-pointer shadow-[0_1px_3px_rgba(45,67,88,0.04)] flex flex-col justify-between gap-3">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="font-bold text-sm text-[#2C2C2C] truncate">${escapeHtml(p.name)}</span>
+              ${statusBadge}
+            </div>
+            <p class="text-xs text-[#587D90] mt-1 line-clamp-2">${escapeHtml(p.description || 'Collaborative Task Planner project')}</p>
+          </div>
+          ${deleteBtn}
+        </div>
+        <div>
+          <div class="flex items-center justify-between text-[11px] text-[#587D90] mb-1">
+            <span>${p.completedTasks}/${p.totalTasks} tasks · ${isLeader ? '<strong class="text-[#0247AE]">Leader</strong>' : 'Member'}</span>
+            <span class="font-semibold text-[#2C2C2C]">${p.completionPct}%</span>
+          </div>
+          <div class="w-full h-1.5 bg-[#F8F9FA] border border-[#E1DFE2] rounded-full overflow-hidden">
+            <div class="h-full bg-[#0247AE] rounded-full" style="width:${p.completionPct}%"></div>
+          </div>
+          <div class="flex items-center justify-between text-[11px] text-[#587D90] mt-2">
+            <span>${dlText}</span>
+            ${p.overdueTasks > 0 ? `<span class="text-[#BA1A1A] font-semibold">${p.overdueTasks} overdue</span>` : ''}
+          </div>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function openTaskPlannerProject(projectId) {
+  if (!projectId) return;
+  AppState.currentProject = { id: projectId };
+  AppState.tpCurrentTab = 'dashboard';
+  AppState.saveSession();
+  navigate('view-task-planner');
+}
+
+async function confirmDeleteProject(projectId, projectName) {
+  if (!confirm(`Delete project "${projectName}"? This permanently removes the project and its tasks.`)) return;
+  try {
+    const res = await API.deleteProject(projectId);
+    if (res && res.success) {
+      showToast('main-toast', `Deleted "${projectName}".`, 'dark');
+      loadUserProjects().catch(() => {});
+    } else {
+      showToast('main-toast', `⚠️ ${(res && res.error) || 'Could not delete project.'}`, 'dark');
+    }
+  } catch (err) {
+    showToast('main-toast', `⚠️ ${err.message || 'Delete failed.'}`, 'dark');
+  }
+}
+
+window.openCreateWorkspaceChoiceModal = openCreateWorkspaceChoiceModal;
+window.selectWorkspaceChoice          = selectWorkspaceChoice;
+window.submitWorkspaceChoice          = submitWorkspaceChoice;
+window.loadUserProjects               = loadUserProjects;
+window.renderProjects                 = renderProjects;
+window.openTaskPlannerProject         = openTaskPlannerProject;
+window.confirmDeleteProject           = confirmDeleteProject;

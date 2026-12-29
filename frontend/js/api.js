@@ -710,6 +710,103 @@ const API = {
       body:   JSON.stringify({ messages, model }),
     });
   },
+
+  /* ── Task Planner APIs ───────────────────────────────────── */
+  async getProjects() {
+    return apiFetch('/api/projects');
+  },
+
+  async createProject(payload) {
+    return apiFetch('/api/projects', {
+      method: 'POST',
+      body:   JSON.stringify(payload),
+    });
+  },
+
+  async getProject(projectId) {
+    return apiFetch(`/api/projects/${encodeURIComponent(projectId)}`);
+  },
+
+  async updateProject(projectId, payload) {
+    return apiFetch(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'PATCH',
+      body:   JSON.stringify(payload),
+    });
+  },
+
+  async deleteProject(projectId) {
+    return apiFetch(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async joinProjectByCode(code) {
+    return apiFetch('/api/projects/join-by-code', {
+      method: 'POST',
+      body:   JSON.stringify({ code }),
+    });
+  },
+
+  async respondProjectJoinRequest(projectId, reqId, action) {
+    return apiFetch(`/api/projects/${encodeURIComponent(projectId)}/join-requests/${encodeURIComponent(reqId)}/respond`, {
+      method: 'POST',
+      body:   JSON.stringify({ action }),
+    });
+  },
+
+  async removeProjectMember(projectId, memberId) {
+    return apiFetch(`/api/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(memberId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async requestOwnershipTransfer(projectId, toUid) {
+    return apiFetch(`/api/projects/${encodeURIComponent(projectId)}/transfer-ownership`, {
+      method: 'POST',
+      body:   JSON.stringify({ toUid }),
+    });
+  },
+
+  async respondOwnershipTransfer(projectId, accept) {
+    return apiFetch(`/api/projects/${encodeURIComponent(projectId)}/transfer-ownership/respond`, {
+      method: 'POST',
+      body:   JSON.stringify({ accept }),
+    });
+  },
+
+  async createTask(projectId, payload) {
+    return apiFetch(`/api/projects/${encodeURIComponent(projectId)}/tasks`, {
+      method: 'POST',
+      body:   JSON.stringify(payload),
+    });
+  },
+
+  async updateTask(projectId, taskId, payload) {
+    return apiFetch(`/api/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'PATCH',
+      body:   JSON.stringify(payload),
+    });
+  },
+
+  async addTaskNote(projectId, taskId, note) {
+    return apiFetch(`/api/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskId)}/notes`, {
+      method: 'POST',
+      body:   JSON.stringify({ note }),
+    });
+  },
+
+  async deleteTask(projectId, taskId) {
+    return apiFetch(`/api/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async checkProjectReminders(projectId) {
+    return apiFetch(`/api/projects/${encodeURIComponent(projectId)}/reminders/check`, {
+      method: 'POST',
+      body:   JSON.stringify({}),
+    });
+  },
 };
 
 

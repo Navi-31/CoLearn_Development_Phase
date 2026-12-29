@@ -9,6 +9,8 @@ const AppState = {
   token:        '',
 
   currentSuite: null,
+  currentProject: null,
+  tpCurrentTab: 'dashboard',
 
   // Auth initialization flag — true once session restore attempt is done
   authReady: false,
@@ -47,6 +49,9 @@ const AppState = {
       }
       if (this.currentSuite) {
         localStorage.setItem('fs_suite', JSON.stringify(this.currentSuite));
+      }
+      if (this.currentProject) {
+        localStorage.setItem('fs_project', JSON.stringify(this.currentProject));
       }
     } catch (e) {
       console.warn('[AppState] Could not save session to localStorage:', e.message);

@@ -137,6 +137,7 @@ const store        = require('./models/store');
 const authRoutes   = require('./routes/auth');
 const inviteRoutes = require('./routes/invite');
 const suiteRoutes  = require('./routes/suite');
+const taskPlannerRoutes = require('./routes/taskPlanner');
 const driveRoutes  = require('./routes/drive');
 const aiRoutes     = require('./routes/ai');
 const errorHandler = require('./middleware/errorHandler');
@@ -355,6 +356,7 @@ app.use(express.static(FRONTEND_DIR, {
 app.use('/api', authRoutes);
 app.use('/api', inviteRoutes);
 app.use('/api', suiteRoutes);
+app.use('/api', taskPlannerRoutes);
 app.use('/api', driveRoutes);
 app.use('/api', aiRoutes);
 

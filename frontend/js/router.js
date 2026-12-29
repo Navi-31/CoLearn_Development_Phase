@@ -2,7 +2,7 @@
 
 const VIEW_IDS = [
   'view-landing', 'view-login', 'view-signup', 'view-forgot',
-  'view-dashboard', 'view-workspace',
+  'view-dashboard', 'view-workspace', 'view-task-planner',
 ];
 
 function navigate(viewId, fromPopState = false) {
@@ -30,6 +30,9 @@ function navigate(viewId, fromPopState = false) {
   if (viewId !== 'view-workspace' && typeof cleanupSuitePresence === 'function') {
     cleanupSuitePresence();
   }
+  if (viewId !== 'view-task-planner' && typeof cleanupTaskPlannerView === 'function') {
+    cleanupTaskPlannerView();
+  }
 
   // View-specific on-enter hooks
   if (viewId === 'view-landing') {
@@ -42,9 +45,12 @@ function navigate(viewId, fromPopState = false) {
   }
   if (viewId === 'view-dashboard') {
     if (typeof updateProfileDisplay === 'function') updateProfileDisplay();
-    // Always reload suites from backend on every dashboard visit
+    // Always reload suites and projects from backend on every dashboard visit
     if (typeof loadUserSuites === 'function' && AppState.currentUser) {
       loadUserSuites();
+    }
+    if (typeof loadUserProjects === 'function' && AppState.currentUser) {
+      loadUserProjects();
     }
     if (typeof initNotifications === 'function' && AppState.currentUser) {
       initNotifications(AppState.currentUser.uid);
@@ -52,6 +58,9 @@ function navigate(viewId, fromPopState = false) {
   }
   if (viewId === 'view-workspace') {
     if (typeof initWorkspace === 'function') initWorkspace();
+  }
+  if (viewId === 'view-task-planner') {
+    if (typeof initTaskPlannerView === 'function') initTaskPlannerView();
   }
 
   // Manage browser history state

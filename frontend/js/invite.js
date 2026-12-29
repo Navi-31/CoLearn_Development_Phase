@@ -228,13 +228,25 @@ async function _processJoinInput(raw, user) {
   let inviteData = null;
   try {
     const res = await API.validateInviteCode(code);
-    if (!res || !res.success) {
-      return _joinError((res && res.error) || 'This invite code is invalid or has expired.');
+    if (res && res.success) {
+      inviteData = { suiteId: res.suiteId, suiteName: res.suiteName };
     }
-    inviteData = { suiteId: res.suiteId, suiteName: res.suiteName };
-  } catch (e) {
-    console.error('[Invite] validateInviteCode failed:', { category: e && e.category, message: e && e.message });
-    return _joinError((e && e.message) ? e.message : 'Connection error while validating invite code.');
+  } catch (_) {}
+
+  if (!inviteData) {
+    // Check if code belongs to a Task Planner project
+    try {
+      const projRes = await API.joinProjectByCode(code);
+      if (projRes && projRes.success) {
+        if (projRes.alreadyMember && typeof window.openTaskPlannerProject === 'function') {
+          window.openTaskPlannerProject(projRes.projectId);
+          return;
+        }
+        showToast('main-toast', projRes.message || 'Join request sent! Waiting for Project Leader approval.', 'dark');
+        return;
+      }
+    } catch (_) {}
+    return _joinError('This invite code is invalid or has expired.');
   }
 
   // Now join the suite
